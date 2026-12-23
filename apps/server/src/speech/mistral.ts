@@ -27,9 +27,19 @@ export const MistralCatalog = Schema.Struct({
           }),
         ),
       ),
+      audio_speech_capabilities: Schema.optional(
+        Schema.NullOr(
+          Schema.Struct({
+            modes: Schema.Array(Schema.String),
+            response_formats: Schema.optional(Schema.Array(Schema.String)),
+          }),
+        ),
+      ),
       capabilities: Schema.optional(
         Schema.NullOr(
           Schema.Struct({
+            audio: Schema.optional(Schema.Boolean),
+            audio_speech: Schema.optional(Schema.Boolean),
             audio_transcription: Schema.optional(Schema.Boolean),
             audio_transcription_realtime: Schema.optional(Schema.Boolean),
           }),
@@ -51,6 +61,93 @@ export function mistralChoices({ data }: typeof MistralCatalog.Type): MistralSpe
       choices.set("realtime:" + id, /realtime/i.test(label) ? label : label + " · Realtime");
   }
   return { models: Array.from(choices, ([id, name]) => ({ id, name })) };
+}
+
+export const MistralVoiceCatalog = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      slug: Schema.optional(Schema.NullOr(Schema.String)),
+      type: Schema.String,
+      languages: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    }),
+  ),
+  next_page_token: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type MistralVoiceCatalog = typeof MistralVoiceCatalog.Type;
+
+export type MistralSynthesisCatalog = {
+  readonly models: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly responseFormats: ReadonlyArray<string>;
+  }>;
+  readonly voices: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly languages: ReadonlyArray<string>;
+  }>;
+};
+
+/** Offline speech models from the same public model catalog, never the transcription fallback. */
+export function mistralSynthesisChoices({ data }: typeof MistralCatalog.Type) {
+  const models: {
+    id: string;
+    name: string;
+    responseFormats: ReadonlyArray<string>;
+  }[] = [];
+  for (const { id, name, audio_speech_capabilities: speech, capabilities } of data) {
+    if (!validId(id)) continue;
+    if (
+      speech
+        ? !speech.modes.includes("offline")
+        : !(capabilities?.audio_speech || capabilities?.audio)
+    )
+      continue;
+    models.push({
+      id,
+      name: name?.trim() || id,
+      responseFormats: speech?.response_formats ?? ["mp3"],
+    });
+  }
+  return models;
+}
+
+// Mistral can infer Urdu and Luxembourgish but rejects them as explicit speech languages.
+// https://docs.mistral.ai/studio/audio/specs-and-limits/languages
+const forceableSpeechLanguages = new Set(
+  "ar bg yue ca zh hr cs da nl en fil fi fr de el hi hu is id it ja ko lv no pl pt ro ru sk sl es sv ta th tr uk vi".split(
+    " ",
+  ),
+);
+
+export function mistralSpeechLanguage(intent: string): string | undefined {
+  if (intent === "auto") return undefined;
+  const base = intent.trim().split("-")[0]?.toLowerCase() ?? "";
+  return forceableSpeechLanguages.has(base) ? base : undefined;
+}
+
+// Voice ids are opaque API identifiers, not model ids. In particular, custom workspace ids do not
+// have to follow MistralModelId's grammar. JSON encoding keeps them in the body, not a URL path.
+const validVoiceId = (id: string) =>
+  id.trim().length > 0 && id.length <= 160 && !/[\u0000-\u001f\u007f]/.test(id);
+
+/** A preset uses its public slug; a saved workspace voice uses the id returned by the API. */
+export function mistralVoiceChoices({ data }: MistralVoiceCatalog) {
+  return data.flatMap((voice) => {
+    const id = voice.type === "preset" ? voice.slug?.trim() || voice.id : voice.id;
+    if (!validVoiceId(id)) return [];
+    const languages = [
+      ...new Set(
+        (voice.languages ?? []).flatMap((language) => {
+          const code = mistralSpeechLanguage(language);
+          return code ? [code] : [];
+        }),
+      ),
+    ];
+    return [{ id, name: voice.name.trim() || id, languages }];
+  });
 }
 
 const failure = () => new CloudSpeechError({ provider: "mistral", reason: "unavailable" });

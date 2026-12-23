@@ -1,6 +1,15 @@
 import * as Digest from "effect/crypto/Digest";
 import * as Clock from "effect/Clock";
-import { MistralCatalog, mistralChoices, openMistralStream } from "./mistral.ts";
+import {
+  MistralCatalog,
+  MistralVoiceCatalog,
+  mistralChoices,
+  mistralSpeechLanguage,
+  mistralSynthesisChoices,
+  mistralVoiceChoices,
+  openMistralStream,
+  type MistralSynthesisCatalog,
+} from "./mistral.ts";
 import type * as Scope from "effect/Scope";
 import {
   SpeechSynthesisError,
@@ -85,6 +94,113 @@ const readSynthesisBody = Effect.fn("CloudSpeech.readSynthesisBody")(function* (
   }
   return bytes;
 });
+
+const decodeMistralSpeechJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.optionalKey(Schema.String),
+      audio_data: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      audioData: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      error: Schema.optionalKey(Schema.Unknown),
+    }),
+  ),
+);
+
+const mistralAudioBytes = (encoded: string, provider: SpeechSynthesisProvider) =>
+  Effect.try({
+    try: () => {
+      // Buffer's base64 decoder is deliberately lenient; speech audio must not be truncated or
+      // replaced by garbage when the provider sends a malformed or empty payload.
+      if (!/^[a-z\d+/]*={0,2}$/i.test(encoded) || encoded.length % 4 === 1)
+        throw new Error("Invalid base64 speech audio");
+      const bytes = Buffer.from(encoded, "base64");
+      const canonical = bytes.toString("base64").replace(/=+$/, "");
+      if (bytes.length === 0 || canonical !== encoded.replace(/=+$/, ""))
+        throw new Error("Invalid base64 speech audio");
+      return bytes;
+    },
+    catch: (cause) => new SpeechSynthesisError({ provider, reason: "unavailable", cause }),
+  });
+
+/** Mistral's offline speech response: SSE audio deltas, or one base64 JSON response. */
+const mistralSpeechAudio = (
+  response: HttpClientResponse.HttpClientResponse,
+  provider: SpeechSynthesisProvider,
+): Stream.Stream<Uint8Array, unknown> => {
+  const unavailable = (cause?: unknown) =>
+    isSynthesisError(cause)
+      ? cause
+      : new SpeechSynthesisError({ provider, reason: "unavailable", cause });
+  const contentType = response.headers["content-type"] ?? "";
+  if (/json/i.test(contentType)) {
+    return Stream.unwrap(
+      Effect.gen(function* () {
+        const body = yield* readSynthesisBody(response, provider, MAX_SYNTHESIS_BYTES * 2);
+        const payload = yield* decodeMistralSpeechJson(new TextDecoder().decode(body)).pipe(
+          Effect.mapError(unavailable),
+        );
+        const encoded = payload.audio_data ?? payload.audioData;
+        if (!encoded) return yield* unavailable();
+        return Stream.make(yield* mistralAudioBytes(encoded, provider));
+      }),
+    );
+  }
+  let event = "";
+  let data: string[] = [];
+  let done = false;
+  let audioBytes = 0;
+  const takeEvent = () => {
+    const current = event || data.length ? { event, data: data.join("\n") } : undefined;
+    event = "";
+    data = [];
+    return current;
+  };
+  const events = response.stream.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.flatMap((line) => {
+      if (line === "")
+        return Stream.suspend(() => {
+          const current = takeEvent();
+          return Stream.fromIterable(current ? [current] : []);
+        });
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+      return Stream.empty;
+    }),
+    Stream.concat(
+      Stream.suspend(() => {
+        const current = takeEvent();
+        return Stream.fromIterable(current ? [current] : []);
+      }),
+    ),
+  );
+  return events.pipe(
+    Stream.mapEffect((raw) =>
+      Effect.gen(function* () {
+        const payload = yield* decodeMistralSpeechJson(raw.data).pipe(Effect.mapError(unavailable));
+        const type = raw.event || payload.type || "";
+        if (type === "speech.audio.done") {
+          done = true;
+          return { type, audio: undefined };
+        }
+        if (payload.error !== undefined || type === "error" || type.endsWith(".error"))
+          return yield* unavailable();
+        if (type !== "speech.audio.delta") return { type, audio: undefined };
+        const encoded = payload.audio_data ?? payload.audioData;
+        if (!encoded) return yield* unavailable();
+        const audio = yield* mistralAudioBytes(encoded, provider);
+        audioBytes += audio.byteLength;
+        return { type, audio };
+      }),
+    ),
+    Stream.takeUntil((event) => event.type === "speech.audio.done"),
+    Stream.flatMap((event) => (event.audio ? Stream.make(event.audio) : Stream.empty)),
+    Stream.concat(
+      Stream.suspend(() => (done && audioBytes > 0 ? Stream.empty : Stream.fail(unavailable()))),
+    ),
+  );
+};
 
 const decodeXaiSynthesisCatalog = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -209,6 +325,10 @@ type SynthesisBackend = {
     { readonly audio: Uint8Array; readonly alignment: CharacterAlignment | null },
     unknown
   >;
+  /** Provider-framed audio without character alignments, such as Mistral's SSE deltas. */
+  audioStream?: (
+    response: HttpClientResponse.HttpClientResponse,
+  ) => Stream.Stream<Uint8Array, unknown>;
 };
 
 /**
@@ -440,6 +560,98 @@ export const layer = Layer.effect(
         return yield* new CloudSpeechError({ provider: "mistral", reason: "key-changed" });
       return { key, catalog };
     });
+    let synthesisCached:
+      | { fingerprint: string; catalog: MistralSynthesisCatalog; expires: number }
+      | undefined;
+    const synthesisCatalogForKey = Effect.fn("CloudSpeech.mistralSynthesisCatalog")(function* (
+      key: string,
+      refresh: boolean,
+    ) {
+      const fingerprint = yield* digest
+        .digestHex(Digest.sha256, new TextEncoder().encode(key))
+        .pipe(Effect.orDie);
+      const previous =
+        !refresh && synthesisCached?.fingerprint === fingerprint ? synthesisCached : undefined;
+      if (previous && previous.expires > (yield* Clock.currentTimeMillis)) return previous.catalog;
+      const unavailable = (cause?: unknown) =>
+        isSynthesisError(cause)
+          ? cause
+          : new SpeechSynthesisError({ provider: "mistral", reason: "unavailable", cause });
+      const reason = (status: number): SpeechSynthesisError["reason"] =>
+        status === 401 || status === 403
+          ? "rejected-key"
+          : status === 429
+            ? "rate-limit"
+            : "unavailable";
+      const result = yield* Effect.gen(function* () {
+        const response = yield* execute(
+          HttpClientRequest.get("https://api.mistral.ai/v1/models").pipe(authorize("mistral", key)),
+        ).pipe(Effect.mapError(unavailable));
+        if (response.status !== 200)
+          return yield* new SpeechSynthesisError({
+            provider: "mistral",
+            reason: reason(response.status),
+          });
+        const modelCatalog = yield* HttpClientResponse.schemaBodyJson(MistralCatalog)(
+          response,
+        ).pipe(Effect.mapError(unavailable));
+        const voices = new Map<
+          string,
+          { id: string; name: string; languages: ReadonlyArray<string> }
+        >();
+        let pageToken: string | undefined;
+        for (let page = 0; page < 20; page++) {
+          const query = new URLSearchParams({ page_size: "100", type: "all" });
+          if (pageToken) query.set("page_token", pageToken);
+          const voiceResponse = yield* execute(
+            HttpClientRequest.get(`https://api.mistral.ai/v2/audio/voices?${query}`).pipe(
+              authorize("mistral", key),
+            ),
+          ).pipe(Effect.mapError(unavailable));
+          if (voiceResponse.status !== 200)
+            return yield* new SpeechSynthesisError({
+              provider: "mistral",
+              reason: reason(voiceResponse.status),
+            });
+          const voiceCatalog = yield* HttpClientResponse.schemaBodyJson(MistralVoiceCatalog)(
+            voiceResponse,
+          ).pipe(Effect.mapError(unavailable));
+          for (const voice of mistralVoiceChoices(voiceCatalog)) voices.set(voice.id, voice);
+          pageToken = voiceCatalog.next_page_token ?? undefined;
+          if (!pageToken) break;
+        }
+        if (pageToken) return yield* unavailable();
+        return {
+          models: mistralSynthesisChoices(modelCatalog),
+          voices: [...voices.values()],
+        };
+      }).pipe(
+        Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.fail(unavailable()) }),
+        Effect.result,
+      );
+      if (result._tag === "Failure") return yield* result.failure;
+      const catalog = result.success;
+      synthesisCached = {
+        fingerprint,
+        catalog,
+        expires: (yield* Clock.currentTimeMillis) + 600000,
+      };
+      return catalog;
+    });
+    const readMistralSynthesis = Effect.fn("CloudSpeech.readMistralSynthesis")(function* (
+      refresh = false,
+    ) {
+      const source = (yield* credentials).mistral;
+      const key = yield* resolveKey(
+        source,
+        (reason, cause) => new SpeechSynthesisError({ provider: "mistral", reason, cause }),
+      );
+      const catalog = yield* synthesisCatalogForKey(key, refresh);
+      const current = (yield* credentials).mistral;
+      if (!source || !current || !sameCredential(source, current))
+        return yield* new SpeechSynthesisError({ provider: "mistral", reason: "key-changed" });
+      return { key, catalog };
+    });
     const mistralModels = readMistral().pipe(Effect.map(({ catalog }) => catalog));
     const startMistral = Effect.fn("CloudSpeech.startMistral")(function* (
       model: string,
@@ -468,6 +680,27 @@ export const layer = Layer.effect(
     });
     const loadSynthesisModels = Effect.fn("CloudSpeech.synthesisModels")(
       function* (provider: CloudSpeechSynthesisProvider) {
+        if (provider === "mistral") {
+          const { catalog } = yield* readMistralSynthesis(true);
+          const voiceNames = Object.fromEntries(
+            catalog.voices.map((voice) => [voice.id, voice.name]),
+          );
+          const languages = [...new Set(catalog.voices.flatMap((voice) => voice.languages))];
+          return {
+            models: catalog.models
+              .filter((model) => model.responseFormats.includes("mp3"))
+              .map((model) => ({
+                id: model.id,
+                name: model.name,
+                provider: "mistral",
+                providerName: "Mistral",
+                responseFormat: "mp3",
+                voices: catalog.voices.map((voice) => voice.id),
+                voiceNames,
+                languages,
+              })),
+          };
+        }
         if (provider === "xai" || provider === "elevenlabs") {
           const source = (yield* credentials)[provider];
           const key = yield* resolveKey(
@@ -573,6 +806,56 @@ export const layer = Layer.effect(
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
     const synthesisBackends = {
+      mistral: {
+        catalog: {
+          defaultModel: "",
+          apiKeyProvider: "mistral",
+          supportsModelSelection: true,
+          supportsVoiceSelection: true,
+          speedAppliedByProvider: false,
+          audioLocation: "client",
+          supportsSpeed: true,
+          supportsLanguage: true,
+        },
+        models: loadSynthesisModels("mistral"),
+        request: Effect.fn("CloudSpeech.mistralSpeechRequest")(function* (
+          input: SpeechSynthesisRequest,
+        ) {
+          const { catalog } = yield* readMistralSynthesis();
+          const model =
+            input.model ||
+            catalog.models.find((entry) => entry.responseFormats.includes("mp3"))?.id ||
+            "";
+          const entry = catalog.models.find(
+            (candidate) => candidate.id === model && candidate.responseFormats.includes("mp3"),
+          );
+          if (!entry)
+            return yield* new SpeechSynthesisError({
+              provider: "mistral",
+              reason: "model-unavailable",
+            });
+          const voice = input.voice || catalog.voices[0]?.id || "";
+          if (!voice || !catalog.voices.some((candidate) => candidate.id === voice))
+            return yield* new SpeechSynthesisError({
+              provider: "mistral",
+              reason: "model-unavailable",
+            });
+          const language = mistralSpeechLanguage(input.language);
+          return HttpClientRequest.post("https://api.mistral.ai/v1/audio/speech").pipe(
+            HttpClientRequest.bodyJsonUnsafe({
+              model: entry.id,
+              input: input.text,
+              voice_id: voice,
+              response_format: "mp3",
+              stream: true,
+              ...(language ? { language } : {}),
+            }),
+          );
+        }),
+        audioStream: (response) => mistralSpeechAudio(response, "mistral"),
+        errorReason: (status: number) =>
+          status === 404 ? "model-unavailable" : synthesisErrorReason(status),
+      },
       xai: {
         catalog: {
           defaultModel: "grok-tts",
@@ -775,24 +1058,26 @@ export const layer = Layer.effect(
           );
         }
         const words = alignedWords(input.text);
-        const parts: Stream.Stream<SpeechSynthesisPart, unknown> = backend.alignedAudio
-          ? backend.alignedAudio(response).pipe(
-              Stream.flatMap(({ audio, alignment }) => {
-                const spoken = alignment ? words.push(alignment) : [];
-                return Stream.fromIterable<SpeechSynthesisPart>(
-                  spoken.length ? [{ words: spoken }, audio] : [audio],
-                );
-              }),
-              Stream.concat(
-                Stream.suspend(() => {
-                  const last = words.end();
+        const parts: Stream.Stream<SpeechSynthesisPart, unknown> = backend.audioStream
+          ? backend.audioStream(response)
+          : backend.alignedAudio
+            ? backend.alignedAudio(response).pipe(
+                Stream.flatMap(({ audio, alignment }) => {
+                  const spoken = alignment ? words.push(alignment) : [];
                   return Stream.fromIterable<SpeechSynthesisPart>(
-                    last.length ? [{ words: last }] : [],
+                    spoken.length ? [{ words: spoken }, audio] : [audio],
                   );
                 }),
-              ),
-            )
-          : response.stream;
+                Stream.concat(
+                  Stream.suspend(() => {
+                    const last = words.end();
+                    return Stream.fromIterable<SpeechSynthesisPart>(
+                      last.length ? [{ words: last }] : [],
+                    );
+                  }),
+                ),
+              )
+            : response.stream;
         return parts.pipe(
           Stream.mapError(unavailable),
           Stream.mapEffect((part) =>

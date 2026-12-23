@@ -10,6 +10,7 @@ import {
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { providerInstanceConfigEnabledFlag } from "@t3tools/contracts/settings";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   secretReferencesInSettings,
   withSettingsSecrets,
@@ -118,6 +119,16 @@ const withLivePresentation = (
     };
     if (instance.enabled && instance.voiceTranscription) next.supportsVoiceTranscription = true;
     else delete next.supportsVoiceTranscription;
+    const narration = instance.voiceNarration;
+    if (
+      instance.enabled &&
+      narration &&
+      (!narration.minimumVersion ||
+        (snapshot.version !== null &&
+          compareSemverVersions(snapshot.version, narration.minimumVersion) >= 0))
+    )
+      next.supportsVoiceNarration = true;
+    else delete next.supportsVoiceNarration;
     for (const key of ["displayName", "accentColor"] as const) {
       const value = current[key];
       if (value === created[key]) continue;

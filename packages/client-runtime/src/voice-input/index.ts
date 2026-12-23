@@ -67,9 +67,12 @@ export {
 
 export {
   cancelSpeechSynthesisModelDownload,
+  cancelVibeNarration,
   downloadSpeechSynthesisModel,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
+  getVibeNarrationModels,
+  getVibeNarrationStatus,
   isSpeechModelBusyError,
   speechModelDownloadErrorDetail,
   speakSpeechMath,
@@ -77,4 +80,5 @@ export {
   prepareSpeechSynthesis,
   removeSpeechSynthesisModel,
   startSpeechSynthesis,
+  startVibeNarration,
 } from "./environment.ts";

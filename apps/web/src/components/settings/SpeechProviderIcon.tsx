@@ -27,6 +27,14 @@ export function SpeechProviderIcon({
     return <ProviderPackageIcon icon={mistralIcon} aria-hidden className="size-4 shrink-0" />;
   if (provider === "xai")
     return <ProviderPackageIcon icon={xaiIcon} aria-hidden className="size-4 shrink-0" />;
+  if (provider === "vibe")
+    return (
+      <ProviderInstanceIcon
+        driverKind={ProviderDriverKind.make("vibe")}
+        displayName="Mistral Vibe"
+        iconClassName="size-4"
+      />
+    );
   return (
     <ProviderInstanceIcon
       driverKind={ProviderDriverKind.make("codex")}

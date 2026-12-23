@@ -48,6 +48,7 @@ import {
 import { VIBE_PROVIDER, resolveVibeInstanceEnvironment } from "./appServerSupport.ts";
 import { vibeUsageReader, type VibeUsageEnv } from "./usage.ts";
 import { makeVibeVoiceTranscription } from "./voiceTranscription.ts";
+import { makeVibeVoiceNarration } from "./voiceNarration.ts";
 
 const decodeVibeSettings = Schema.decodeSync(VibeSettings);
 const DRIVER_KIND = VIBE_PROVIDER;
@@ -257,6 +258,12 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       orchestrationAdapter,
       textGeneration,
       voiceTranscription: yield* makeVibeVoiceTranscription({
+        cwd,
+        settings: effectiveConfig,
+        environment: processEnv,
+        spawner,
+      }),
+      voiceNarration: yield* makeVibeVoiceNarration({
         cwd,
         settings: effectiveConfig,
         environment: processEnv,

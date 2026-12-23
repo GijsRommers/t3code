@@ -111,9 +111,69 @@ const ConfigModelEntry = Schema.Struct({
 export const ConfigView = Schema.Struct({
   defaultModelAlias: Schema.optional(Schema.String),
   models: Schema.optional(Schema.Array(ConfigModelEntry)),
+  ttsModels: Schema.optional(Schema.Array(Schema.String)),
+  narratorEnabled: Schema.optional(Schema.Boolean),
+  speech: Schema.optional(
+    Schema.Struct({
+      model: Schema.Struct({
+        name: Schema.String,
+        voice: Schema.String,
+        responseFormat: Schema.String,
+      }),
+      provider: Schema.Struct({
+        apiBase: Schema.String,
+        apiKeyEnvVar: Schema.String,
+        client: Schema.String,
+      }),
+    }),
+  ),
 });
 const ConfigReadResult = Schema.Struct({ config: ConfigView });
 export type ConfigView = typeof ConfigView.Type;
+
+export const ConfigEffective = Schema.Struct({
+  active_tts_model: Schema.optionalKey(Schema.String),
+  tts_models: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        provider: Schema.String,
+        alias: Schema.String,
+        voice: Schema.String,
+        response_format: Schema.String,
+      }),
+    ),
+  ),
+  tts_providers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        api_base: Schema.String,
+        api_key_env_var: Schema.String,
+        client: Schema.String,
+      }),
+    ),
+  ),
+  narrator_enabled: Schema.optionalKey(Schema.Boolean),
+});
+export type ConfigEffective = typeof ConfigEffective.Type;
+const ConfigEffectiveReadResult = Schema.Struct({ config: ConfigEffective });
+
+export const ConfigWriteOperation = Schema.Struct({
+  op: Schema.Literals(["set", "remove"]),
+  path: Schema.String,
+  value: Schema.optionalKey(Schema.Unknown),
+  targetLayer: Schema.optionalKey(Schema.String),
+});
+export type ConfigWriteOperation = typeof ConfigWriteOperation.Type;
+const ConfigWriteResult = Schema.Struct({
+  rejected: Schema.optionalKey(Schema.Boolean),
+  reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  failures: Schema.optionalKey(Schema.Array(Schema.String)),
+  shadowed: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  runtime: Schema.optionalKey(Schema.Unknown),
+});
+export type ConfigWriteResult = typeof ConfigWriteResult.Type;
 
 const ModelWriteResult = Schema.Struct({
   rejected: Schema.optional(Schema.Boolean),
@@ -144,6 +204,15 @@ const VoiceTranscribeCancelResult = Schema.Struct({
   ok: Schema.Boolean,
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
+const VoiceNarrateResult = Schema.Struct({
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const VoiceNarrateCancelResult = Schema.Struct({
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export const VoiceNarrationError = Schema.Struct({ error: Schema.String });
 export const VoiceTranscriptionDelta = Schema.Struct({
   text: Schema.optional(Schema.NullOr(Schema.String)),
   error: Schema.optional(Schema.NullOr(Schema.String)),
@@ -231,6 +300,17 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       ),
     configRead: () =>
       Effect.map(typed("config/read", ConfigReadResult, {}), ({ config }) => config),
+    configEffectiveRead: (sessionId: string) =>
+      Effect.map(
+        typed("config/effective/read", ConfigEffectiveReadResult, { sessionId }),
+        ({ config }) => config,
+      ),
+    configWrite: (input: {
+      sessionId: string;
+      ops: ReadonlyArray<ConfigWriteOperation>;
+      reason?: string | undefined;
+      reloadRuntime?: boolean | undefined;
+    }) => typed("config/write", ConfigWriteResult, input),
     configModelWrite: (input: {
       sessionId: string;
       modelAlias?: string | undefined;
@@ -262,6 +342,18 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       typed("voice/transcribeStop", VoiceTranscribeStopResult, input),
     voiceTranscribeCancel: (input: { sessionId: string }) =>
       typed("voice/transcribeCancel", VoiceTranscribeCancelResult, input),
+    voiceNarrate: (input: {
+      sessionId: string;
+      assistantText: string;
+      userMessage?: string | undefined;
+    }) =>
+      typed("voice/narrate", VoiceNarrateResult, {
+        sessionId: input.sessionId,
+        assistantText: input.assistantText,
+        userMessage: input.userMessage ?? "",
+      }),
+    voiceNarrateCancel: (input: { sessionId: string }) =>
+      typed("voice/narrateCancel", VoiceNarrateCancelResult, input),
     turnStart: (input: {
       sessionId: string;
       message: ReadonlyArray<unknown>;

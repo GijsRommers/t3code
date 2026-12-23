@@ -72,6 +72,7 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import * as OpenRouterSignIn from "./speech/OpenRouterSignIn.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
+import * as VibeNarration from "./speech/VibeNarration.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -1122,6 +1123,7 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
   ),
+  Layer.provide(VibeNarration.layer),
   Layer.provide(
     OpenRouterSignIn.layer.pipe(
       Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),

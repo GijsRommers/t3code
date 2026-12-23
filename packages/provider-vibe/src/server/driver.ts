@@ -6,6 +6,9 @@ import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Path from "effect/Path";
+import type * as Cause from "effect/Cause";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -125,6 +128,8 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     );
 
     const account = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+    const rescans = yield* Queue.unbounded<string, Cause.Done>();
+    yield* Effect.addFinalizer(() => Queue.end(rescans));
     const providerScope = yield* Effect.scope;
     const attachedSessions = new Map<VibeAppServerClient, () => string | undefined>();
     const accountReadLock = yield* Semaphore.make(1);
@@ -208,6 +213,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           instanceId,
           settings: effectiveConfig,
           environment: processEnv,
+          onWorkspaceRescan: (cwd) => Queue.offer(rescans, cwd).pipe(Effect.asVoid),
           onSessionAuthenticationRequired: Ref.set(account, {
             auth: { status: "unauthenticated", type: "vibe", label: "Vibe" },
             usageLimits: undefined,
@@ -255,6 +261,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           }
         }),
       },
+      workspaceRescans: Stream.fromQueue(rescans),
       snapshotForCwd: (workspaceCwd) =>
         !effectiveConfig.enabled
           ? snapshot.getSnapshot

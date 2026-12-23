@@ -1,6 +1,7 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
-import { expect } from "vite-plus/test";
+import { openMistralStream } from "./mistral.ts";
+import { expect, vi } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -66,7 +67,7 @@ function client(
 const withServer = Effect.fn("test.speech.withServer")(function* (
   startStream: SpeechService["Service"]["startStream"],
   run: (url: string) => Promise<void>,
-  startProviderStream?: ProviderSpeechStarter,
+  options: Parameters<typeof runSpeechSocket>[2] = {},
 ) {
   const routes = HttpRouter.add(
     "GET",
@@ -74,7 +75,7 @@ const withServer = Effect.fn("test.speech.withServer")(function* (
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const socket = yield* request.upgrade;
-      yield* runSpeechSocket(socket, { startStream }, { startProviderStream }).pipe(Effect.scoped);
+      yield* runSpeechSocket(socket, { startStream }, options).pipe(Effect.scoped);
       return HttpServerResponse.empty();
     }),
   );
@@ -149,6 +150,70 @@ it.live("acknowledges binary audio and returns the finalized transcript over a r
       } finally {
         connection.socket.close();
       }
+    },
+  ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
+});
+
+it.live("bridges the Mistral handshake, PCM frames, live text and final transcript", () => {
+  const upstream = Promise.withResolvers<EventTarget>();
+  const sent = vi.fn<(frame: string) => void>();
+  const closed = Promise.withResolvers<void>();
+  const connect = (url: string, headers: Record<string, string>) => {
+    expect(url).toBe("wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=live-test");
+    expect(headers.Authorization).toBe("Bearer test-key");
+    const peer = Object.assign(new EventTarget(), {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: sent,
+      close: () => closed.resolve(),
+    });
+    upstream.resolve(peer);
+    return peer;
+  };
+  return withServer(
+    () => Effect.die("unexpected local transcription"),
+    async (url) => {
+      const connection = client(
+        url,
+        {},
+        {
+          type: "mistralStart",
+          model: "live-test",
+          options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          partialText: true,
+        },
+      );
+      try {
+        const peer = await upstream.promise;
+        const receive = (type: string, text?: string) =>
+          peer.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, text }) }));
+        sent.mockImplementationOnce(() => receive("session.updated"));
+        receive("session.created");
+        expect(await connection.next()).toEqual({ type: "ready" });
+        expect(JSON.parse(sent.mock.calls[0]![0])).toMatchObject({
+          type: "session.update",
+          session: { audio_format: { encoding: "pcm_s16le", sample_rate: 16000 } },
+        });
+        connection.socket.send(Uint8Array.of(1, 2, 3, 4));
+        expect(await connection.next()).toMatchObject({ type: "update", revision: 1 });
+        expect(JSON.parse(sent.mock.calls[1]![0])).toEqual({
+          type: "input_audio.append",
+          audio: "AQIDBA==",
+        });
+        receive("transcription.text.delta", "hello");
+        expect(await connection.next()).toEqual({ type: "providerDelta", text: "hello" });
+        sent.mockImplementationOnce(() => receive("transcription.done", "Hello world."));
+        connection.socket.send(JSON.stringify({ type: "finish" }));
+        expect(await connection.next()).toEqual({ type: "finished", text: "Hello world." });
+        expect(JSON.parse(sent.mock.calls[2]![0])).toEqual({ type: "input_audio.end" });
+        await closed.promise;
+      } finally {
+        connection.socket.close();
+      }
+    },
+    {
+      startMistral: (model, options, partialText) =>
+        openMistralStream("test-key", model, options, partialText, connect),
     },
   ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
 });
@@ -363,7 +428,7 @@ it.live("orders provider-native deltas through stop and releases their scope", (
           connection.socket.close();
         }
       },
-      startProviderStream,
+      { startProviderStream },
     ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
   }),
 );

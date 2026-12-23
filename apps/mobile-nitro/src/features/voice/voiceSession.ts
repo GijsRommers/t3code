@@ -196,8 +196,8 @@ class GlobalVoiceSession {
           if (signal?.aborted) return false;
           const data = await getNativeVoice().readLivePcm(path, offset);
           if (!data || signal?.aborted) return false;
-          offset += data.byteLength;
           feedPcm(new Uint8Array(data));
+          offset += data.byteLength;
           return true;
         },
       };
@@ -415,8 +415,8 @@ class GlobalVoiceSession {
 
   private startRecordingActivity(): void {
     getNativeVoice().setKeepAwake(true);
-    this.sampleRecording();
     this.meteringTimer = setInterval(() => this.sampleRecording(), METERING_INTERVAL_MS);
+    this.sampleRecording();
   }
 
   private stopRecordingActivity(): void {
@@ -431,7 +431,11 @@ class GlobalVoiceSession {
     if (this.controller?.currentState.phase !== "recording") return;
     const sample = getNativeVoice().sampleRecording();
     if (sample === undefined) {
-      // The recorder stops itself at the limit; the controller then transcribes what it has.
+      // Even if native capture ended first, Stop must drain the file before finishing the stream.
+      if (this.livePcm) {
+        void this.controller.stop();
+        return;
+      }
       void this.controller.handleRecorderStatus({
         isFinished: true,
         hasError: false,
@@ -442,12 +446,14 @@ class GlobalVoiceSession {
     }
     const stream = this.livePcm;
     if (stream && !stream.pending) {
-      stream.pending = stream.read().finally(() => {
-        delete stream.pending;
-      });
-      void stream.pending.catch(() => {
-        if (this.livePcm === stream) void this.controller?.interruptRecording();
-      });
+      // A file read can race a native write. Keep the offset and retry on the next tick
+      // or during Stop, where a persistent failure must prevent a truncated transcript.
+      stream.pending = stream
+        .read()
+        .catch(() => false)
+        .finally(() => {
+          delete stream.pending;
+        });
     }
     const nextLevel = normalizeDecibels(sample.metering);
     const levelsChanged =

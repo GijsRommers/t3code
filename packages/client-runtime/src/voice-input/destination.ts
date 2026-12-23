@@ -4,6 +4,8 @@ import { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
 import {
   type CloudSpeechProvider,
   DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  MISTRAL_TRANSCRIPTION_MODELS,
+  type MistralSpeechModels,
   isMistralTranscriptionModel,
 } from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
@@ -28,6 +30,20 @@ export function cloudVoiceDestination(
 
 export function mistralRealtimeModel(model: string | undefined) {
   return model?.startsWith("realtime:") ? model.slice("realtime:".length) : undefined;
+}
+
+export function mistralModelChoices(
+  catalog: MistralSpeechModels | null | undefined,
+  model?: string,
+) {
+  const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+  const models = catalog?.models ?? MISTRAL_TRANSCRIPTION_MODELS;
+  const unavailable = !models.some((entry) => entry.id === selected);
+  return {
+    selected,
+    models,
+    unavailable: unavailable ? (mistralRealtimeModel(selected) ?? selected) : null,
+  };
 }
 
 export function cloudVoiceModel(cloud: CloudDestination | undefined) {

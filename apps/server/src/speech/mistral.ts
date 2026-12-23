@@ -10,6 +10,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import type { ProviderVoiceTranscriptionEvent } from "@t3tools/provider-core/server/voiceTranscription";
 import * as Schema from "effect/Schema";
+import type * as Socket from "effect/socket/Socket";
 import { WebSocket } from "undici";
 import { applySpeechAliases, speechRecognitionWords } from "./customWords.ts";
 import { removeSpeechFillerWords } from "./fillerWords.ts";
@@ -68,6 +69,11 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
   model: string,
   options: SpeechTranscriptionOptions,
   partialText: boolean,
+  connect: (
+    url: string,
+    headers: Record<string, string>,
+  ) => Socket.WebSocketLike & { readonly bufferedAmount: number } = (url, headers) =>
+    new WebSocket(url, { headers }),
 ) {
   const language = effectiveSpeechLanguage(
     cloudSpeechLanguagesFor("mistral"),
@@ -91,10 +97,10 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
   const socket = yield* Effect.acquireRelease(
     Effect.try({
       try: () =>
-        new WebSocket(
+        connect(
           "wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=" +
             encodeURIComponent(model),
-          { headers: { Authorization: "Bearer " + key } },
+          { Authorization: "Bearer " + key },
         ),
       catch: failure,
     }),
@@ -151,11 +157,11 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
       reject();
     }
   });
-  const wait = <A>(promise: Promise<A>) =>
+  const wait = <A>(promise: Promise<A>, duration: "15 seconds" | "2 minutes") =>
     Effect.tryPromise({ try: () => promise, catch: failure }).pipe(
-      Effect.timeoutOrElse({ duration: "15 seconds", orElse: () => Effect.fail(failure()) }),
+      Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(failure()) }),
     );
-  yield* wait(ready.promise);
+  yield* wait(ready.promise, "15 seconds");
   const send = (payload: object) =>
     Effect.try({
       try: () => {
@@ -176,7 +182,10 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
     finish: Effect.gen(function* () {
       ending = true;
       yield* send({ type: "input_audio.end" });
-      const text = applySpeechAliases(yield* wait(final.promise), options.speechCustomWords);
+      const text = applySpeechAliases(
+        yield* wait(final.promise, "2 minutes"),
+        options.speechCustomWords,
+      );
       return (
         options.speechRemoveFillerWords
           ? removeSpeechFillerWords(text, language, options.speechCorrectionWord)

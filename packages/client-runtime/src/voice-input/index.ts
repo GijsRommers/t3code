@@ -47,6 +47,7 @@ export {
   cloudVoiceDestination,
   cloudVoiceModel,
   mistralRealtimeModel,
+  mistralModelChoices,
   AudioGrant,
   ProviderAudioDestination,
   pendingAudioGrant,

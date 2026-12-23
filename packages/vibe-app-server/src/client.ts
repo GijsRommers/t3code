@@ -22,6 +22,18 @@ const TokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(Schema.Number),
 });
 
+// Vibe 3.2.9 ProtocolModel wire format. Goal state alone does not establish turn ownership.
+const GoalModelCost = Schema.Struct({
+  model: Schema.String,
+  amountUsd: Schema.NullOr(Schema.Number),
+});
+
+const GoalCost = Schema.Struct({
+  amountUsd: Schema.Number,
+  isPartial: Schema.Boolean,
+  models: Schema.Array(GoalModelCost),
+});
+
 export const PublicGoal = Schema.Struct({
   goalId: Schema.String,
   revision: Schema.Number,
@@ -35,22 +47,29 @@ export const PublicGoal = Schema.Struct({
     "budget_limited",
     "usage_limited",
   ]),
-  statusReason: Schema.optional(Schema.NullOr(Schema.String)),
+  statusReason: Schema.optional(
+    Schema.NullOr(
+      Schema.Literals([
+        "user",
+        "interrupted",
+        "suspended",
+        "model",
+        "no_progress",
+        "tool_failures",
+        "turn_failed",
+      ]),
+    ),
+  ),
   tokenBudget: Schema.optional(Schema.NullOr(Schema.Number)),
   tokensUsed: Schema.Number,
   timeUsedSeconds: Schema.Number,
   createdAt: Schema.Number,
   updatedAt: Schema.Number,
-  cost: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  cost: Schema.optional(Schema.NullOr(GoalCost)),
   costBudgetUsd: Schema.optional(Schema.NullOr(Schema.Number)),
-  reachedBudget: Schema.optional(Schema.NullOr(Schema.String)),
+  reachedBudget: Schema.optional(Schema.NullOr(Schema.Literals(["token", "cost"]))),
 });
 export type PublicGoal = typeof PublicGoal.Type;
-
-const SessionCapabilities = Schema.Struct({
-  supportsGoals: Schema.optional(Schema.Boolean),
-  supportsScheduledLoops: Schema.optional(Schema.Boolean),
-});
 
 const PublicSession = Schema.Struct({
   id: Schema.String,
@@ -64,15 +83,12 @@ const PublicSession = Schema.Struct({
   model: Schema.optional(Schema.NullOr(Schema.String)),
   tokenUsage: Schema.optional(Schema.NullOr(TokenUsage)),
   goal: Schema.optional(Schema.NullOr(PublicGoal)),
-  capabilities: Schema.optional(Schema.NullOr(SessionCapabilities)),
-  loops: Schema.optional(Schema.Array(Schema.Unknown)),
 });
 
 export const PublicTurn = Schema.Struct({
   id: Schema.String,
   sessionId: Schema.String,
   status: Schema.String,
-  inputEntryId: Schema.optional(Schema.NullOr(Schema.String)),
   startedAt: Schema.optional(Schema.Number),
   completedAt: Schema.optional(Schema.NullOr(Schema.Number)),
   error: Schema.optional(Schema.NullOr(Schema.Unknown)),
@@ -170,18 +186,6 @@ const GoalGetResult = Schema.Struct({
 });
 const GoalSetResult = Schema.Struct({ goal: PublicGoal });
 const GoalClearResult = Schema.Struct({ cleared: Schema.Boolean });
-const ContextInjectResult = Schema.Struct({ entries: Schema.Array(Schema.Unknown) });
-const SubscriptionsListResult = Schema.Struct({
-  available: Schema.Boolean,
-  subscriptions: Schema.Array(
-    Schema.Struct({
-      externalKey: Schema.String,
-      enabled: Schema.Boolean,
-      state: Schema.Literals(["active", "paused", "ended"]),
-    }),
-  ),
-  autoFixable: Schema.optional(Schema.Array(Schema.String)),
-});
 const VoiceTranscribeStartResult = Schema.Struct({
   ok: Schema.Boolean,
   error: Schema.optional(Schema.NullOr(Schema.String)),
@@ -321,14 +325,6 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       idempotencyKey?: string | undefined;
       expectedGoalId: string;
     }) => typed("goal/clear", GoalClearResult, input),
-    sessionContextInject: (input: {
-      sessionId: string;
-      input: ReadonlyArray<unknown>;
-      asMessage?: boolean | undefined;
-      clientUserMessageId?: string | undefined;
-    }) => typed("session/context/inject", ContextInjectResult, input),
-    subscriptionsList: (input: { sessionId: string }) =>
-      typed("subscriptions/list", SubscriptionsListResult, input),
     voiceTranscribeStart: (input: { sessionId: string; language?: string | undefined }) =>
       typed("voice/transcribeStart", VoiceTranscribeStartResult, {
         sessionId: input.sessionId,

@@ -2069,9 +2069,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const adapter = yield* providerAdapters.get(providerInstanceId).pipe(mapDispatchError(command));
     const { driver } = adapter;
-    if (driver === "codex" || driver === "claudeAgent") return driver;
-    const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
-    return capabilities.turns.supportsNativeGoals === true ? driver : undefined;
+    if (driver === "opencode" || driver === "antigravity") {
+      const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
+      return capabilities.turns.supportsNativeGoals === true ? driver : undefined;
+    }
+    return driver === "codex" || driver === "claudeAgent" ? driver : undefined;
   });
 
   /** Unsupported goal controls can become new objectives in native providers. */

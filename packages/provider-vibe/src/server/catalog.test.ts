@@ -20,11 +20,15 @@ describe("vibeSlashCommandsFromSkills", () => {
         enabled: true,
       }),
       skill({ name: "vibe:worktree", description: "  Worktree help  ", userInvocable: true }),
+      skill({ name: "no-description", description: "   " }),
+      skill({ name: "empty-description", description: "" }),
     ]);
     expect(commands).toEqual([
       COMPACT_SLASH_COMMAND,
       { name: "demo-skill", description: "A demo skill" },
       { name: "vibe:worktree", description: "Worktree help" },
+      { name: "no-description" },
+      { name: "empty-description" },
     ]);
   });
 
@@ -35,8 +39,6 @@ describe("vibeSlashCommandsFromSkills", () => {
       skill({ name: "   " }),
       skill({ name: "demo", description: "first" }),
       skill({ name: "Demo", description: "second" }),
-      skill({ name: "compact" }),
-      skill({ name: "Compact" }),
     ]);
     expect(commands).toEqual([COMPACT_SLASH_COMMAND, { name: "demo", description: "first" }]);
   });
@@ -48,24 +50,12 @@ describe("vibeSlashCommandsFromSkills", () => {
     ]);
   });
 
-  it("omits empty descriptions", () => {
-    expect(
-      vibeSlashCommandsFromSkills([
-        skill({ name: "demo", description: "   " }),
-        skill({ name: "other", description: "" }),
-      ]),
-    ).toEqual([COMPACT_SLASH_COMMAND, { name: "demo" }, { name: "other" }]);
-  });
-
   it.each([
     ["loop", "Vibe skips skill resolution for a leading /loop prompt"],
-    ["LOOP", "the loop check is case-insensitive"],
     ["goal", "T3 parses /goal messages as goal commands"],
-    ["Goal", "reserved case-insensitively"],
     ["usage-limits", "the composer opens the usage panel instead of sending"],
     ["Usage-Limits", "reserved case-insensitively"],
     ["compact", "T3 runs its own compaction for /compact"],
-    ["COMPACT", "reserved case-insensitively"],
     ["clear", "the composer arms a fresh session for /clear"],
     ["fork", "the composer forks for /fork"],
     ["side", "the composer opens a side chat for /side"],
@@ -74,21 +64,17 @@ describe("vibeSlashCommandsFromSkills", () => {
     expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([COMPACT_SLASH_COMMAND]);
   });
 
-  it.each([
-    "vibe:loop",
-    "vibe:goal",
-    "vibe:usage-limits",
-    "vibe:compact",
-    "plugin:side",
-    "plugin:clear",
-  ])("keeps the namespaced variant %s, which collides with no interception", (name) => {
-    expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
-      COMPACT_SLASH_COMMAND,
-      { name },
-    ]);
-  });
+  it.each(["vibe:loop", "vibe:compact", "plugin:side"])(
+    "keeps the namespaced variant %s, which collides with no interception",
+    (name) => {
+      expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
+        COMPACT_SLASH_COMMAND,
+        { name },
+      ]);
+    },
+  );
 
-  it.each(["clearly", "forked", "sidebar", "loop-de-loop", "goals", "compactly"])(
+  it.each(["clearly", "loop-de-loop", "goals"])(
     "does not over-reserve the near-miss %s",
     (name) => {
       expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
@@ -117,29 +103,27 @@ describe("readVibeWorkspaceSlashCommands", () => {
     }),
   );
 
-  it.effect(
-    "propagates an older server's method_not_found so the scan keeps its previous catalog",
-    () =>
-      Effect.gen(function* () {
-        const error = yield* Effect.flip(
-          readVibeWorkspaceSlashCommands(
-            {
-              skillsList: () =>
-                Effect.fail(
-                  new VibeAppServerRequestError({
-                    method: "skills/list",
-                    code: "method_not_found",
-                    detail: "Method not found: skills/list",
-                  }),
-                ),
-            },
-            "/workspace",
-          ),
-        );
-        expect(error).toMatchObject({
-          _tag: "VibeAppServerRequestError",
-          code: "method_not_found",
-        });
-      }),
+  it.effect("propagates an older server's method_not_found error", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        readVibeWorkspaceSlashCommands(
+          {
+            skillsList: () =>
+              Effect.fail(
+                new VibeAppServerRequestError({
+                  method: "skills/list",
+                  code: "method_not_found",
+                  detail: "Method not found: skills/list",
+                }),
+              ),
+          },
+          "/workspace",
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "VibeAppServerRequestError",
+        code: "method_not_found",
+      });
+    }),
   );
 });

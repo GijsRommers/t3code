@@ -18,6 +18,8 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  MISTRAL_TRANSCRIPTION_MODELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
   CloudSpeechModelId,
@@ -1264,6 +1266,21 @@ export function CloudVoiceScreen() {
             );
           })}
         </GroupedSection>
+        {active?.provider === "mistral" && (
+          <GroupedSection title={m(msg("Model"))}>
+            {MISTRAL_TRANSCRIPTION_MODELS.map((item) => (
+              <ChoiceRow
+                key={item.id}
+                title={item.name}
+                disabled={saving}
+                selected={item.id === (active.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL)}
+                onPress={() =>
+                  void commitGrant(() => chooseVoiceDestination(environmentId, "mistral", item.id))
+                }
+              />
+            ))}
+          </GroupedSection>
+        )}
       </SettingsPage>
     );
   }

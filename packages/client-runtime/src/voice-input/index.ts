@@ -43,12 +43,15 @@ export {
   activeAudioChoice,
   AudioChoice,
   AudioDestination,
+  cloudVoiceDestination,
+  cloudVoiceModel,
   AudioGrant,
+  ProviderAudioDestination,
   pendingAudioGrant,
   VOICE_AUDIO_GRANT_STORAGE_KEY,
   voiceAudioGrantSavedKey,
 } from "./destination.ts";
-export { openSpeechStream } from "./stream.ts";
+export { openProviderSpeechStream, openSpeechStream } from "./stream.ts";
 export {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,

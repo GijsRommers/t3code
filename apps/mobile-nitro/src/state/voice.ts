@@ -2,6 +2,8 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   cancelEnvironmentSpeechModelDownload,
+  cloudVoiceDestination,
+  cloudVoiceModel,
   getCloudSpeechKeys,
   getCloudSpeechModels,
   getEnvironmentSpeechModels,
@@ -71,17 +73,6 @@ export const voiceGrantAtom = Atom.make((get) => {
 let choiceRevision = 0;
 
 export type CloudVoiceDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
-
-function cloudVoiceDestination(
-  environmentId: EnvironmentId,
-  provider: CloudSpeechProvider,
-  model?: CloudSpeechModelId,
-): CloudVoiceDestination | null {
-  if (provider === "openrouter") {
-    return model ? { kind: "cloud", environmentId, provider, model } : null;
-  }
-  return { kind: "cloud", environmentId, provider };
-}
 
 export async function chooseVoiceDestination(
   environmentId: EnvironmentId | null,
@@ -212,7 +203,7 @@ function makeEnvironmentTranscriber(
   cloud?: CloudVoiceDestination,
 ) {
   const provider = cloud?.provider;
-  const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
+  const model = cloudVoiceModel(cloud);
   const mode = voiceM4aMode(prepared.descriptor?.capabilities);
   const useM4a = mode === "decode" || (mode === "passthrough" && provider !== undefined);
   return createEnvironmentTranscriber({

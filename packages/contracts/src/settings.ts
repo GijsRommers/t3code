@@ -66,6 +66,7 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
+  MistralTranscriptionModel,
   SpeechAcceleration,
   SpeechCorrectionCue,
   SpeechCustomWords,
@@ -424,7 +425,13 @@ export const VoiceTranscriptionDestination = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("cloud"),
     environmentId: EnvironmentId,
-    provider: Schema.Literals(["openai", "xai", "elevenlabs", "mistral"]),
+    provider: Schema.Literals(["openai", "xai", "elevenlabs"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cloud"),
+    environmentId: EnvironmentId,
+    provider: Schema.Literal("mistral"),
+    model: Schema.optionalKey(MistralTranscriptionModel),
   }),
   Schema.Struct({
     kind: Schema.Literal("cloud"),

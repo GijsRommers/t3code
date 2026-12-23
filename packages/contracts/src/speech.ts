@@ -95,6 +95,18 @@ export class OpenRouterSignInError extends Schema.TaggedError<OpenRouterSignInEr
   }
 }
 
+export const MISTRAL_TRANSCRIPTION_MODELS = [
+  { id: "voxtral-small-transcribe-3-1", name: "Voxtral Small 3.1" },
+  { id: "voxtral-mini-transcribe-3-1", name: "Voxtral Mini 3.1" },
+  { id: "voxtral-small-transcribe-3-0", name: "Voxtral Small 3.0" },
+  { id: "voxtral-mini-transcribe-3-0", name: "Voxtral Mini 3.0" },
+] as const;
+export const DEFAULT_MISTRAL_TRANSCRIPTION_MODEL = MISTRAL_TRANSCRIPTION_MODELS[0].id;
+export const MistralTranscriptionModel = Schema.Literals(
+  MISTRAL_TRANSCRIPTION_MODELS.map(({ id }) => id),
+);
+export const isMistralTranscriptionModel = Schema.is(MistralTranscriptionModel);
+
 /** An exact `author/model` slug. Router shortcuts such as `:nitro` or `openrouter/auto` are not models. */
 export const CloudSpeechModelId = Schema.String.check(
   Schema.isMinLength(3),

@@ -35,7 +35,7 @@ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 export function createBrowserVoiceInputPlatform(input: {
   readonly prepared: PreparedConnection;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
-  /** The exact OpenRouter model the grant names; required with that provider. */
+  /** The transcription model selected on this device. */
   readonly cloudModel?: CloudSpeechModelId | undefined;
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;

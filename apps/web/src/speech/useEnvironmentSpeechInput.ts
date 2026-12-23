@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
+  cloudVoiceModel,
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
@@ -192,7 +193,7 @@ export function useVoiceTranscriptionDestination() {
   const canDictate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const cloud = grant?.destination.kind === "cloud" ? grant.destination : undefined;
   const provider = cloud?.provider;
-  const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
+  const model = cloudVoiceModel(cloud);
   const providerDestination =
     hydrated && grant?.destination.kind === "provider" ? grant.destination : undefined;
   const providerInstanceId = providerDestination?.providerInstanceId;

@@ -1,9 +1,35 @@
 import {
   EnvironmentId,
+  type CloudSpeechProvider,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  isMistralTranscriptionModel,
   ProviderInstanceId,
   VoiceTranscriptionDestination,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+
+type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
+
+export function cloudVoiceDestination(
+  environmentId: EnvironmentId,
+  provider: CloudSpeechProvider,
+  model?: string,
+): CloudDestination | null {
+  if (provider === "openrouter")
+    return model ? { kind: "cloud", environmentId, provider, model } : null;
+  if (provider === "mistral") {
+    const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+    return isMistralTranscriptionModel(selected)
+      ? { kind: "cloud", environmentId, provider, model: selected }
+      : null;
+  }
+  return { kind: "cloud", environmentId, provider };
+}
+
+export function cloudVoiceModel(cloud: CloudDestination | undefined) {
+  if (cloud?.provider === "mistral") return cloud.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+  return cloud?.provider === "openrouter" ? cloud.model : undefined;
+}
 
 /** Where this device's microphone audio may go: the consent grant every web client stores. */
 export const VOICE_AUDIO_GRANT_STORAGE_KEY = "t3code:voice-audio-grant:v1";

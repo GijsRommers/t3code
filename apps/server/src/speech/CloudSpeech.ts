@@ -11,6 +11,8 @@ import {
   CloudSpeechError,
   CloudSpeechModel,
   CloudSpeechModelId,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  isMistralTranscriptionModel,
   SettingsSecretValue,
   isSecretReference,
   type SecretReference,
@@ -142,7 +144,7 @@ const endpoints = {
   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
   mistral: {
     url: "https://api.mistral.ai/v1/audio/transcriptions",
-    model: "voxtral-small-transcribe-3-0",
+    model: DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
   },
 };
 const ELEVENLABS_API = "https://api.elevenlabs.io";
@@ -245,9 +247,10 @@ function audioBody(
   audio: File,
   language: string,
   options: SpeechTranscriptionOptions,
+  model: string | undefined,
 ) {
   const form = new FormData();
-  form.set("model", endpoints[provider].model);
+  form.set("model", provider === "mistral" && model ? model : endpoints[provider].model);
   const termField = { openai: "keywords[]", xai: "keyterm", mistral: "context_bias" }[provider];
   if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
   for (const term of speechRecognitionWords(
@@ -807,6 +810,8 @@ export const layer = Layer.effect(
       ) {
         const source = (yield* credentials)[provider];
         if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+        if (provider === "mistral" && model !== undefined && !isMistralTranscriptionModel(model))
+          return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         if (provider === "openrouter" && (!model || !isModelId(model)))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
@@ -855,7 +860,7 @@ export const layer = Layer.effect(
             ? openRouterBody(model!, audio, language, format)
             : provider === "elevenlabs"
               ? elevenLabsAudioBody(file(), language, options)
-              : audioBody(provider, file(), language, options),
+              : audioBody(provider, file(), language, options, model),
         );
         const unavailable = (cause: unknown) =>
           new CloudSpeechError({ provider, reason: "unavailable", cause });
@@ -876,7 +881,7 @@ export const layer = Layer.effect(
                 ? "rate-limit"
                 : [401, 402, 403].includes(response.status)
                   ? "rejected-key"
-                  : response.status === 404 && provider === "openrouter"
+                  : response.status === 404 && (provider === "openrouter" || provider === "mistral")
                     ? "model-unavailable"
                     : "unavailable",
           } as const;

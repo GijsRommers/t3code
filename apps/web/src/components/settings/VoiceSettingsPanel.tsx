@@ -22,6 +22,9 @@ import {
   AuthFilesystemReadScope,
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  isMistralTranscriptionModel,
+  MISTRAL_TRANSCRIPTION_MODELS,
   CloudSpeechProvider,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
@@ -1837,6 +1840,52 @@ export function VoiceSettingsPanel() {
               destination.cloudProvider === pendingCloud.provider
             }
             close={() => setPendingCloud(null)}
+          />
+        )}
+        {destination.cloudProvider === "mistral" && destination.environmentId && (
+          <SettingsRow
+            title={gt({ context: "speech-to-text model setting" })`Model`}
+            devicePreference
+            control={
+              <Select
+                value={destination.cloudModel ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL}
+                onValueChange={(model) => {
+                  if (
+                    destination.environmentId &&
+                    isMistralTranscriptionModel(model) &&
+                    model !== destination.cloudModel
+                  )
+                    chooseAudioDestination({
+                      kind: "cloud",
+                      provider: "mistral",
+                      environmentId: destination.environmentId,
+                      model,
+                    });
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={gt({ context: "speech-to-text model setting" })`Model`}
+                >
+                  <SelectValue>
+                    {
+                      MISTRAL_TRANSCRIPTION_MODELS.find(
+                        (item) =>
+                          item.id ===
+                          (destination.cloudModel ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL),
+                      )?.name
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end">
+                  {MISTRAL_TRANSCRIPTION_MODELS.map((item) => (
+                    <SelectItem key={item.id} value={item.id}>
+                      {item.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
           />
         )}
         {destination.cloudProvider === "openrouter" && destination.environmentId && (

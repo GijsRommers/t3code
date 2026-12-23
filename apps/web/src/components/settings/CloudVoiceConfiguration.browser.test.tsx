@@ -179,6 +179,20 @@ it("uses a provider's saved key without writing it, and turns dictation off", as
   );
 });
 
+it("defaults an existing Mistral grant to Small 3.1 and saves a model change on this device", async () => {
+  chooseAudioDestination({ kind: "cloud", environmentId: id, provider: "mistral" });
+  await withVoicePanel(
+    () => null,
+    async (screen) => {
+      const selector = screen.getByRole("combobox", { name: "Model", exact: true });
+      await expect.element(selector).toHaveTextContent("Voxtral Small 3.1");
+      await selector.click();
+      await page.getByRole("option", { name: "Voxtral Mini 3.0", exact: true }).click();
+      await expect.element(selector).toHaveTextContent("Voxtral Mini 3.0");
+    },
+  );
+});
+
 it("finishes an OpenRouter sign-in with a pasted code", async () => {
   chooseAudioDestination({ kind: "environment", environmentId: id });
   const codes: unknown[] = [];

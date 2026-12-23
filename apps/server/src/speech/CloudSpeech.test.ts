@@ -106,7 +106,7 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
           openai: "gpt-transcribe",
           xai: "grok-voice-transcribe-2.0",
           elevenlabs: "scribe_v3",
-          mistral: "voxtral-small-transcribe-3-0",
+          mistral: "voxtral-small-transcribe-3-1",
         }[provider],
       );
       expect(form.getAll(fields.keyterms)).toEqual(
@@ -143,6 +143,20 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
       });
       expect(upstream).toHaveBeenCalledTimes(3);
       yield* service.setKey(provider, Redacted.make("chosen"));
+      if (provider === "mistral") {
+        const send = (model: string) =>
+          service
+            .transcribe(provider, new Uint8Array(4), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, model)
+            .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+        expect(yield* Effect.flip(send("voxtral-mini-transcribe-realtime-3-1"))).toMatchObject({
+          reason: "model-unavailable",
+        });
+        expect(upstream).toHaveBeenCalledTimes(3);
+        yield* send("voxtral-mini-transcribe-3-0");
+        expect((upstream.mock.calls.at(-1)![1]!.body as FormData).get("model")).toBe(
+          "voxtral-mini-transcribe-3-0",
+        );
+      }
       const original = new TextEncoder().encode("....ftypM4A ...");
       yield* service
         .transcribe(provider, original, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, undefined, "m4a")

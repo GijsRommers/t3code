@@ -43,6 +43,8 @@ export {
   activeAudioChoice,
   AudioChoice,
   AudioDestination,
+  cloudVoiceDestination,
+  cloudVoiceModel,
   AudioGrant,
   ProviderAudioDestination,
   pendingAudioGrant,

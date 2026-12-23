@@ -1,3 +1,5 @@
+import { mistralIssue } from "@t3tools/shared/mistral";
+import { mistralIssueMessage } from "@t3tools/contracts/speech";
 import {
   NodeId,
   RunId,
@@ -133,9 +135,11 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
   const nativeError = asRecord(error);
   const code = nativeError?.["code"];
   const details = asRecord(nativeError?.["details"]);
-  if (code === "invalid_api_key" || details?.["apiErrorCode"] === "invalid_api_key") {
+  const httpStatus = details?.["httpStatus"];
+  const issue = mistralIssue(httpStatus, details?.["apiErrorCode"] ?? code);
+  if (code === "invalid_api_key" || issue === "auth") {
     return makeProviderFailure({
-      message: new VibeSignInRequiredError().message,
+      message: new VibeSignInRequiredError().message + " " + mistralIssueMessage("auth"),
       class: "provider_error",
       code: "invalid_api_key",
     });
@@ -154,16 +158,27 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
       code,
     });
   }
-  const rateLimited = code === "rate_limit" || code === "usage_limit";
-  const httpStatus = details?.["httpStatus"];
+  if (issue && issue !== "vibe" && issue !== "throttle") {
+    return makeProviderFailure({
+      class: "provider_error",
+      code: "mistral_" + issue,
+      message: mistralIssueMessage(issue),
+    });
+  }
+  if (code === "usage_limit" || issue === "vibe" || code === "rate_limit" || issue === "throttle") {
+    const throttled = issue !== "vibe" && code !== "usage_limit";
+    return makeProviderFailure({
+      class: "usage_limit",
+      code: throttled ? "rate_limit" : "usage_limit",
+      message: mistralIssueMessage(throttled ? "throttle" : "vibe"),
+    });
+  }
   const unavailable = typeof httpStatus === "number" && httpStatus >= 500;
   return makeProviderFailure({
-    message: rateLimited
-      ? "Vibe usage limit reached."
-      : unavailable
-        ? `Mistral's API is unavailable (HTTP ${httpStatus}). Try again later.`
-        : "Vibe turn failed.",
-    class: rateLimited ? "usage_limit" : "provider_error",
+    message: unavailable
+      ? `Mistral's API is unavailable (HTTP ${httpStatus}). Try again later.`
+      : "Vibe turn failed.",
+    class: "provider_error",
     code: typeof code === "number" || typeof code === "string" ? String(code) : null,
   });
 }

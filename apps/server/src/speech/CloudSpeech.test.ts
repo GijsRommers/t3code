@@ -186,6 +186,13 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
           reason: "model-unavailable",
         });
         expect(upstream).toHaveBeenCalledTimes(3);
+        upstream.mockResolvedValueOnce(
+          Response.json({ code: 2308, message: "private" }, { status: 402 }),
+        );
+        const billing = yield* Effect.flip(send("future-voice"));
+        expect(billing).toMatchObject({ mistralIssue: "credits", reason: "unavailable" });
+        expect(billing.message).toContain("https://admin.mistral.ai/organization/billing");
+        expect(billing.message).not.toContain("private");
         yield* send("future-voice");
         expect(catalog).toHaveBeenCalledTimes(3);
         expect((upstream.mock.calls.at(-1)![1]!.body as FormData).get("model")).toBe(

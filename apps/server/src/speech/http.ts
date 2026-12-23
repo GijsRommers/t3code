@@ -210,6 +210,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
                         new SpeechSynthesisError({
                           provider: error.provider,
                           reason: error.reason,
+                          ...mistralFields(error),
                         }),
                       ),
                     ServerSettingsError: (error) =>
@@ -227,7 +228,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             Effect.catchTags({
               SpeechSynthesisError: (error) =>
                 Effect.fail(
-                  new SpeechSynthesisError({ provider: error.provider, reason: error.reason }),
+                  new SpeechSynthesisError({
+                    provider: error.provider,
+                    reason: error.reason,
+                    ...mistralFields(error),
+                  }),
                 ),
               ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
             }),
@@ -596,3 +601,10 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       );
   }),
 ).pipe(Layer.provide(bodyLimit), Layer.provide(SpeechPostProcessing.layer));
+
+function mistralFields(error: SpeechSynthesisError) {
+  return {
+    ...(error.mistralIssue ? { mistralIssue: error.mistralIssue } : {}),
+    ...(error.retryAt ? { retryAt: error.retryAt } : {}),
+  };
+}

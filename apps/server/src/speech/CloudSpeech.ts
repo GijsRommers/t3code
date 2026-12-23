@@ -11,6 +11,8 @@ import {
   CloudSpeechError,
   CloudSpeechModel,
   CloudSpeechModelId,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  isMistralTranscriptionModel,
   SettingsSecretValue,
   isSecretReference,
   type SecretReference,
@@ -24,7 +26,7 @@ import {
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { splitReadAloudSpans } from "@t3tools/shared/read-aloud";
 import {
-  cloudSpeechLanguages,
+  cloudSpeechLanguagesFor,
   effectiveSpeechLanguage,
   encodeSpeechWav,
 } from "@t3tools/shared/speech";
@@ -140,6 +142,10 @@ const endpoints = {
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
+  mistral: {
+    url: "https://api.mistral.ai/v1/audio/transcriptions",
+    model: DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  },
 };
 const ELEVENLABS_API = "https://api.elevenlabs.io";
 // Library voices list every verified language, up to about 28 KB each, so 100 can pass 1 MiB.
@@ -237,20 +243,22 @@ function elevenLabsAudioBody(audio: File, language: string, options: SpeechTrans
 }
 
 function audioBody(
-  provider: "openai" | "xai",
+  provider: "openai" | "xai" | "mistral",
   audio: File,
   language: string,
   options: SpeechTranscriptionOptions,
+  model: string | undefined,
 ) {
   const form = new FormData();
-  form.set("model", endpoints[provider].model);
+  form.set("model", provider === "mistral" && model ? model : endpoints[provider].model);
+  const termField = { openai: "keywords[]", xai: "keyterm", mistral: "context_bias" }[provider];
   if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
   for (const term of speechRecognitionWords(
     options.speechHints,
     options.speechCustomWords.map(({ term }) => term),
     provider === "openai" ? (term) => !/[<>\r\n]/.test(term) : undefined,
   )) {
-    form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
+    form.append(termField, term);
   }
   if (provider === "xai") {
     if (language !== "auto") form.set("format", "true");
@@ -362,12 +370,13 @@ export const layer = Layer.effect(
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
     const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
-      const { openai, xai, openrouter, elevenlabs } = yield* credentials;
+      const { openai, xai, openrouter, elevenlabs, mistral } = yield* credentials;
       const keys: CloudSpeechKeys = {
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         elevenlabs: Boolean(elevenlabs),
+        mistral: Boolean(mistral),
       };
       // Warm the public ZDR catalog while the user records so stopping does not wait on a cold fetch.
       if (warm === "openrouter" && keys.openrouter) {
@@ -801,6 +810,8 @@ export const layer = Layer.effect(
       ) {
         const source = (yield* credentials)[provider];
         if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
+        if (provider === "mistral" && model !== undefined && !isMistralTranscriptionModel(model))
+          return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         if (provider === "openrouter" && (!model || !isModelId(model)))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
@@ -822,7 +833,10 @@ export const layer = Layer.effect(
                     message: "Invalid PCM audio.",
                   }),
               });
-        const language = effectiveSpeechLanguage(cloudSpeechLanguages, options.speechLanguage);
+        const language = effectiveSpeechLanguage(
+          cloudSpeechLanguagesFor(provider),
+          options.speechLanguage,
+        );
         if (provider === "openrouter" && !(yield* models).some((entry) => entry.id === model))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         const key = yield* resolveKey(
@@ -846,7 +860,7 @@ export const layer = Layer.effect(
             ? openRouterBody(model!, audio, language, format)
             : provider === "elevenlabs"
               ? elevenLabsAudioBody(file(), language, options)
-              : audioBody(provider, file(), language, options),
+              : audioBody(provider, file(), language, options, model),
         );
         const unavailable = (cause: unknown) =>
           new CloudSpeechError({ provider, reason: "unavailable", cause });
@@ -867,7 +881,7 @@ export const layer = Layer.effect(
                 ? "rate-limit"
                 : [401, 402, 403].includes(response.status)
                   ? "rejected-key"
-                  : response.status === 404 && provider === "openrouter"
+                  : response.status === 404 && (provider === "openrouter" || provider === "mistral")
                     ? "model-unavailable"
                     : "unavailable",
           } as const;

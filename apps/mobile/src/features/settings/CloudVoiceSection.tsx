@@ -14,6 +14,8 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  MISTRAL_TRANSCRIPTION_MODELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechProvider,
   CloudSpeechApiKey,
@@ -303,6 +305,20 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
               );
             })}
           </ListSection>
+          {active?.provider === "mistral" && (
+            <ListSection title={gt`Model`}>
+              {MISTRAL_TRANSCRIPTION_MODELS.map((item, index) => (
+                <ListChoiceRow
+                  key={item.id}
+                  label={item.name}
+                  separated={index > 0}
+                  disabled={saving}
+                  selected={item.id === (active.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL)}
+                  onPress={() => enable(() => chooseVoiceDestination(id, "mistral", item.id))}
+                />
+              ))}
+            </ListSection>
+          )}
           {active?.provider === "openrouter" &&
             (catalog ? (
               <ModelPicker

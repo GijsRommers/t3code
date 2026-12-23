@@ -1,5 +1,35 @@
-import { VoiceTranscriptionDestination } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type CloudSpeechProvider,
+  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  isMistralTranscriptionModel,
+  ProviderInstanceId,
+  VoiceTranscriptionDestination,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+
+type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
+
+export function cloudVoiceDestination(
+  environmentId: EnvironmentId,
+  provider: CloudSpeechProvider,
+  model?: string,
+): CloudDestination | null {
+  if (provider === "openrouter")
+    return model ? { kind: "cloud", environmentId, provider, model } : null;
+  if (provider === "mistral") {
+    const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+    return isMistralTranscriptionModel(selected)
+      ? { kind: "cloud", environmentId, provider, model: selected }
+      : null;
+  }
+  return { kind: "cloud", environmentId, provider };
+}
+
+export function cloudVoiceModel(cloud: CloudDestination | undefined) {
+  if (cloud?.provider === "mistral") return cloud.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+  return cloud?.provider === "openrouter" ? cloud.model : undefined;
+}
 
 /** Where this device's microphone audio may go: the consent grant every web client stores. */
 export const VOICE_AUDIO_GRANT_STORAGE_KEY = "t3code:voice-audio-grant:v1";
@@ -8,9 +38,17 @@ export const VOICE_AUDIO_GRANT_STORAGE_KEY = "t3code:voice-audio-grant:v1";
 export const voiceAudioGrantSavedKey = (id: string) =>
   `${VOICE_AUDIO_GRANT_STORAGE_KEY}:saved:${id}`;
 
-// "device" is Apple Speech in the macOS desktop app. Audio stays on this device, so it stays out of the shared contract.
+/** A provider-host microphone on this client’s machine; offered only by local web/desktop clients. */
+export const ProviderAudioDestination = Schema.Struct({
+  kind: Schema.Literal("provider"),
+  environmentId: EnvironmentId,
+  providerInstanceId: ProviderInstanceId,
+});
+
+// Device-local destinations stay out of the mobile/shared destination contract.
 export const AudioDestination = Schema.Union([
   VoiceTranscriptionDestination,
+  ProviderAudioDestination,
   Schema.Struct({ kind: Schema.Literal("device") }),
 ]);
 export type AudioDestination = typeof AudioDestination.Type;

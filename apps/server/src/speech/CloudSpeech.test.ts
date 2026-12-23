@@ -21,7 +21,7 @@ const sentKey = (init: RequestInit | undefined) => {
   return headers.get("xi-api-key") ?? headers.get("authorization")?.replace(/^Bearer /, "");
 };
 
-it.effect.each(["openai", "xai", "elevenlabs"] as const)(
+it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
   "sends only to %s using its own saved key",
   (provider) =>
     Effect.gen(function* () {
@@ -73,9 +73,10 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
       yield* service.setKey(provider, Redacted.make("chosen"));
       expect(yield* service.configured()).toEqual({
         openai: true,
-        xai: provider !== "elevenlabs",
+        xai: provider === "openai" || provider === "xai",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
+        mistral: provider === "mistral",
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -86,6 +87,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
           openai: "https://api.openai.com/v1/audio/transcriptions",
           xai: "https://api.x.ai/v1/stt",
           elevenlabs: "https://api.elevenlabs.io/v1/speech-to-text",
+          mistral: "https://api.mistral.ai/v1/audio/transcriptions",
         }[provider],
       );
       expect(init?.redirect).toBe("error");
@@ -97,14 +99,18 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         openai: { model: "model", keyterms: "keywords[]", language: "languages[]" },
         xai: { model: "model", keyterms: "keyterm", language: "language" },
         elevenlabs: { model: "model_id", keyterms: "keyterms", language: "language_code" },
+        mistral: { model: "model", keyterms: "context_bias", language: "language" },
       }[provider];
       expect(form.get(fields.model)).toBe(
-        { openai: "gpt-transcribe", xai: "grok-voice-transcribe-2.0", elevenlabs: "scribe_v3" }[
-          provider
-        ],
+        {
+          openai: "gpt-transcribe",
+          xai: "grok-voice-transcribe-2.0",
+          elevenlabs: "scribe_v3",
+          mistral: "voxtral-small-transcribe-3-1",
+        }[provider],
       );
       expect(form.getAll(fields.keyterms)).toEqual(
-        provider === "xai"
+        provider === "xai" || provider === "mistral"
           ? ["Server", "T3 Code", rejected, ...words.slice(0, 97)]
           : ["Server", "T3 Code", ...words.slice(0, 98)],
       );
@@ -137,6 +143,20 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
       });
       expect(upstream).toHaveBeenCalledTimes(3);
       yield* service.setKey(provider, Redacted.make("chosen"));
+      if (provider === "mistral") {
+        const send = (model: string) =>
+          service
+            .transcribe(provider, new Uint8Array(4), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, model)
+            .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+        expect(yield* Effect.flip(send("voxtral-mini-transcribe-realtime-3-1"))).toMatchObject({
+          reason: "model-unavailable",
+        });
+        expect(upstream).toHaveBeenCalledTimes(3);
+        yield* send("voxtral-mini-transcribe-3-0");
+        expect((upstream.mock.calls.at(-1)![1]!.body as FormData).get("model")).toBe(
+          "voxtral-mini-transcribe-3-0",
+        );
+      }
       const original = new TextEncoder().encode("....ftypM4A ...");
       yield* service
         .transcribe(provider, original, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, undefined, "m4a")

@@ -7,6 +7,7 @@ import {
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
 import {
+  cloudVoiceDestination,
   getCloudSpeechKeys,
   getCloudSpeechModels,
   setCloudSpeechKey,
@@ -190,7 +191,10 @@ export function CloudVoiceConfiguration({
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
   const currentModel =
-    active && grant?.destination.kind === "cloud" && grant.destination.provider === "openrouter"
+    active &&
+    grant?.destination.kind === "cloud" &&
+    grant.destination.provider === provider &&
+    "model" in grant.destination
       ? grant.destination.model
       : undefined;
   const [remove, setRemove] = useState(false);
@@ -230,14 +234,11 @@ export function CloudVoiceConfiguration({
   const keyReady = draft.trim() ? credential !== undefined : Boolean(saved);
   // The model is chosen in voice settings once OpenRouter is set up; it starts at the default.
   const destination = (): CloudDestination =>
-    routed
-      ? {
-          kind: "cloud",
-          provider: "openrouter",
-          environmentId: id,
-          model: currentModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
-        }
-      : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
+    cloudVoiceDestination(
+      id,
+      provider,
+      currentModel ?? (routed ? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL : undefined),
+    )!;
   const enable = () => chooseAudioDestination(destination());
   const canSubmit = routed ? keyReady && (!active || keyChanged) : credential !== undefined;
 

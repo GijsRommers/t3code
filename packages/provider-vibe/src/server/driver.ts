@@ -46,6 +46,7 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import { VIBE_PROVIDER, resolveVibeInstanceEnvironment } from "./appServerSupport.ts";
+import { discoverVibeWorkspaceSlashCommands } from "./catalog.ts";
 import { vibeUsageReader, type VibeUsageEnv } from "./usage.ts";
 import { makeVibeVoiceTranscription } from "./voiceTranscription.ts";
 
@@ -254,6 +255,30 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           }
         }),
       },
+      snapshotForCwd: (workspaceCwd) =>
+        !effectiveConfig.enabled
+          ? snapshot.getSnapshot
+          : Effect.all([
+              snapshot.getSnapshot,
+              discoverVibeWorkspaceSlashCommands(effectiveConfig, processEnv, workspaceCwd).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderDriverError({
+                      driver: DRIVER_KIND,
+                      instanceId,
+                      detail: "Failed to discover Vibe workspace skills.",
+                      cause,
+                    }),
+                ),
+              ),
+            ]).pipe(
+              Effect.map(([machineSnapshot, slashCommands]) => ({
+                ...machineSnapshot,
+                slashCommands,
+                slashCommandsPending: false,
+              })),
+            ),
       orchestrationAdapter,
       textGeneration,
       voiceTranscription: yield* makeVibeVoiceTranscription({

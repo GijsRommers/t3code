@@ -30,6 +30,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import type { VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import * as Cause from "effect/Cause";
@@ -913,6 +914,39 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         expect(legacy.usageLimits?.credentialFingerprint).toBeUndefined();
         expect(legacy.usageLimits?.windows).toMatchObject([{ usedPercent: 25 }]);
       }),
+  );
+
+  it.effect("keeps the account fingerprint when identity/read outlasts two seconds", () =>
+    Effect.gen(function* () {
+      const identityStarted = yield* Deferred.make<void>();
+      const client = {
+        accountRead: () =>
+          Effect.succeed({
+            status: "ready",
+            plan: { kind: "chat", name: "Pro" },
+            budget: { usagePercentage: 25 },
+          }),
+        identityRead: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(identityStarted, undefined);
+            yield* Effect.sleep("3 seconds");
+            return {
+              id: "mistral-user-id",
+              workspace: { id: "workspace-one" },
+              organization: null,
+            };
+          }),
+      } as unknown as VibeAppServerClient;
+      const read = yield* readVibeAccountStatus(client, "native-session").pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.await(identityStarted);
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("1 seconds");
+      const status = yield* Fiber.join(read);
+      expect(status.usageLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(status.usageLimits?.windows).toMatchObject([{ usedPercent: 25 }]);
+    }),
   );
 
   it.effect("preserves the orchestrator's provider thread id on resume and streamed turns", () =>

@@ -3,6 +3,7 @@ import { prepareReadAloudMath } from "./readAloudMath";
 import {
   appleSystemSpeechRate,
   createEnvironmentReadAloud,
+  createEnvironmentVibeNarration,
   createReadAloudController,
   isAppleWebKit,
   type SpeechPlayback,
@@ -73,6 +74,10 @@ const environmentReadAloud = createEnvironmentReadAloud({
   connection: readPreparedConnection,
   run: (effect, signal) => runEnvironmentSpeech(effect, signal && { signal }),
 });
+const environmentVibeNarration = createEnvironmentVibeNarration({
+  connection: readPreparedConnection,
+  run: (effect, signal) => runEnvironmentSpeech(effect, signal && { signal }),
+});
 
 export const warmReadAloud = environmentReadAloud.warm;
 
@@ -80,6 +85,8 @@ export const readAloudController = createReadAloudController(
   async (text, settings, signal, from) => {
     if (settings.provider === "system")
       return systemPlayback(text, settings.voice, settings.speed, settings.language);
+    if (settings.provider === "vibe")
+      return environmentVibeNarration.start(text, settings, signal, from);
     const speech = await environmentReadAloud.start(text, settings, signal, from);
     const audio = new Audio();
     // CORS mode, like the environment's API requests, so the waveform can read what plays.

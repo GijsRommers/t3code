@@ -305,6 +305,8 @@ export const ServerProvider = Schema.Struct({
   supportsTextGeneration: Schema.optional(Schema.Boolean),
   /** Native dictation records on this provider host through its own authenticated RPC. */
   supportsVoiceTranscription: Schema.optional(Schema.Boolean),
+  /** Native narration plays on this provider host; clients receive lifecycle state, not audio. */
+  supportsVoiceNarration: Schema.optional(Schema.Boolean),
   /** Its text generation can read a checkout, which review guides need. */
   investigatesCheckout: Schema.optional(Schema.Boolean),
   setup: Schema.optional(

@@ -1,6 +1,7 @@
 import {
   appleSystemSpeechRate,
   createEnvironmentReadAloud,
+  createEnvironmentVibeNarration,
   createReadAloudController,
   type SpeechPlayback,
   type SpokenWord,
@@ -139,6 +140,10 @@ const connection = (environmentId: EnvironmentId) =>
     appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
   );
 const environmentReadAloud = createEnvironmentReadAloud({ connection, run: runSpeech });
+const environmentVibeNarration = createEnvironmentVibeNarration({
+  connection,
+  run: runSpeech,
+});
 
 export const warmReadAloud = environmentReadAloud.warm;
 
@@ -176,6 +181,8 @@ export const readAloudController = createReadAloudController(
         voice: voices.some((voice) => voice.identifier === settings.voice) ? settings.voice : "",
       });
     }
+    if (settings.provider === "vibe")
+      return environmentVibeNarration.start(text, settings, signal, from);
     const speech = await environmentReadAloud.start(text, settings, signal, from);
     const rate = speech.rate(settings.speed);
     // AVPlayer plays a stream of unknown length only at 1×, so iOS waits for the whole speech

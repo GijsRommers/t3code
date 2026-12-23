@@ -1,5 +1,6 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts/readAloud";
+import { readAloudProviderCapabilities } from "@t3tools/client-runtime/read-aloud";
 import { useGT } from "gt-react-native";
 import { memo, useEffect, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
@@ -73,17 +74,20 @@ function ReadAloudBarControls(props: {
   const gt = useGT();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const settings = useReadAloudSettings();
+  const capabilities = readAloudProviderCapabilities(settings.provider);
+  const hostAudio = capabilities.audioLocation === "environment";
   const away = useSyncExternalStore(subscribeReadAloudAway, getReadAloudAway);
   const levels = useSharedValue(SILENT_LEVELS);
   const silent = useSharedValue(SILENT_LEVELS);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the playback's loudness to the waveform's shared value, which moves the bars without re-rendering
   useEffect(() => {
+    if (!capabilities.levels) return;
     let history = SILENT_LEVELS;
     return readAloudController.subscribeLevel((level) => {
       history = [...history.slice(1), level];
       levels.set(history);
     });
-  }, [levels]);
+  }, [levels, capabilities.levels]);
 
   const reportError = () => alertReadAloudError(id, gt`Could not read aloud`);
   const changeSpeed = (speed: number) => {
@@ -110,7 +114,7 @@ function ReadAloudBarControls(props: {
           >
             <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
           </View>
-        ) : (
+        ) : capabilities.pause ? (
           <BarButton
             label={status === "playing" ? gt`Pause reading` : gt`Resume reading`}
             icon={status === "playing" ? "pause.fill" : "play.fill"}
@@ -119,10 +123,10 @@ function ReadAloudBarControls(props: {
               void readAloudController.resume().then(reportError);
             }}
           />
-        )}
+        ) : null}
         {/* What it is doing; the way back to the word read takes its place once scrolled away. */}
         <View className="min-w-0 flex-1 flex-row items-center">
-          {away?.id === id ? (
+          {away?.id === id && capabilities.wordHighlighting ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Jump to current`}
@@ -147,41 +151,53 @@ function ReadAloudBarControls(props: {
               className="min-w-0 shrink font-t3-medium text-sm text-foreground"
               numberOfLines={1}
             >
-              {status === "loading"
-                ? gt`Preparing to read`
-                : status === "paused"
-                  ? gt`Paused`
-                  : gt`Reading aloud`}
+              {hostAudio
+                ? status === "loading"
+                  ? gt`Starting on the selected environment`
+                  : gt`Playing on the selected environment, not this device`
+                : status === "loading"
+                  ? gt`Preparing to read`
+                  : status === "paused"
+                    ? gt`Paused`
+                    : gt`Reading aloud`}
             </Text>
           )}
         </View>
-        <ReadAloudWaveform levels={status === "playing" ? levels : silent} />
-        <Menu
-          accessible
-          accessibilityRole="button"
-          accessibilityLabel={gt`Playback speed: ${{ speed: speedFormat.format(settings.speed) }}×`}
-          title={gt`Playback speed`}
-          actions={READ_ALOUD_SPEEDS.map((speed) => ({
-            id: String(speed),
-            title: gt`${{ speed: speedFormat.format(speed) }}×`,
-            state: speed === settings.speed ? ("on" as const) : ("off" as const),
-          }))}
-          onPressAction={({ nativeEvent }) => changeSpeed(Number(nativeEvent.event))}
-        >
-          {/* As wide as the widest speed, so picking one never moves the waveform. */}
-          <View className="h-11 w-17 flex-row items-center justify-end gap-1">
-            <Text className="font-t3-medium text-sm tabular-nums text-foreground-secondary">
-              {speedLabel}
-            </Text>
-            <SymbolView
-              name="chevron.down"
-              size={10}
-              tintColorClassName="accent-icon-muted"
-              type="monochrome"
-            />
-          </View>
-        </Menu>
-        <BarButton label={gt`Stop reading`} icon="stop.fill" onPress={readAloudController.stop} />
+        {capabilities.levels ? (
+          <ReadAloudWaveform levels={status === "playing" ? levels : silent} />
+        ) : null}
+        {capabilities.speed ? (
+          <Menu
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={gt`Playback speed: ${{ speed: speedFormat.format(settings.speed) }}×`}
+            title={gt`Playback speed`}
+            actions={READ_ALOUD_SPEEDS.map((speed) => ({
+              id: String(speed),
+              title: gt`${{ speed: speedFormat.format(speed) }}×`,
+              state: speed === settings.speed ? ("on" as const) : ("off" as const),
+            }))}
+            onPressAction={({ nativeEvent }) => changeSpeed(Number(nativeEvent.event))}
+          >
+            {/* As wide as the widest speed, so picking one never moves the waveform. */}
+            <View className="h-11 w-17 flex-row items-center justify-end gap-1">
+              <Text className="font-t3-medium text-sm tabular-nums text-foreground-secondary">
+                {speedLabel}
+              </Text>
+              <SymbolView
+                name="chevron.down"
+                size={10}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+            </View>
+          </Menu>
+        ) : null}
+        <BarButton
+          label={hostAudio ? gt`Stop narration on the selected environment` : gt`Stop reading`}
+          icon="stop.fill"
+          onPress={readAloudController.stop}
+        />
       </View>
     </ComposerSurface>
   );

@@ -55,8 +55,14 @@ function EnabledReadAloudButton({
   useEffect(() => warmReadAloud(settings), [settings]);
   const gt = useGT();
   const reading = action !== "read";
-  const label =
-    action === "cancel"
+  const hostAudio = settings.provider === "vibe";
+  const label = hostAudio
+    ? action === "cancel"
+      ? gt`Cancel narration on the selected environment`
+      : action === "stop"
+        ? gt`Stop narration on the selected environment`
+        : gt`Narrate on the selected environment`
+    : action === "cancel"
       ? gt`Cancel speech generation`
       : action === "stop"
         ? gt`Stop reading`

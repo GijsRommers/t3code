@@ -99,6 +99,7 @@ import {
 import { ForkButton } from "./ForkButton.tsx";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle.tsx";
 import { MessageMarkdown, useThreadLinkPress } from "./MessageMarkdown.tsx";
+import { ReadAloudButton } from "../read-aloud/ReadAloudButton.tsx";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
 import {
@@ -952,6 +953,14 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       )}
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
+          {hasText ? (
+            <ReadAloudButton
+              id={message.id}
+              text={text}
+              environmentId={threadRef.environmentId}
+              threadId={threadRef.threadId}
+            />
+          ) : null}
           <CopyButton text={text} size={30} />
           {canQuote && hasText ? (
             <Pressable
@@ -1814,6 +1823,12 @@ function ProposedPlan(props: { readonly planId: string; readonly markdown: strin
           <Text fontSize={16} fontWeight="bold" color={theme.foreground} layout={{ flex: 1 }}>
             {proposedPlanTitle(props.markdown) ?? m(msg("Proposed plan"))}
           </Text>
+          <ReadAloudButton
+            id={props.planId}
+            text={stripDisplayedPlanMarkdown(props.markdown)}
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
+          />
           <CopyButton text={contents} size={30} title={m(msg("Copy plan"))} />
           {canQuote ? (
             <Pressable
@@ -2104,6 +2119,12 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
       />
       {hasText ? (
         <View layout={ASSISTANT_META_LAYOUT}>
+          <ReadAloudButton
+            id={props.itemId}
+            text={props.text}
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
+          />
           <CopyButton text={props.text} size={30} />
           {canQuote ? (
             <Pressable

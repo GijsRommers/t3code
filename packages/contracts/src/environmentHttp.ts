@@ -10,7 +10,13 @@ import {
   SpeechMathRequest,
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
+  VibeNarrationCancelRequest,
+  VibeNarrationRequest,
+  VibeNarrationStatus,
+  VibeNarrationStatusRequest,
+  VibeNarrationStream,
 } from "./readAloud.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -891,6 +897,43 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       payload: SpeechSynthesisTimingsRequest,
       success: SpeechSynthesisTimings,
       error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("vibeNarrationModels", "/api/voice/narration/:providerInstanceId/models", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ providerInstanceId: ProviderInstanceId }),
+      success: SpeechSynthesisCatalog,
+      error: [...EnvironmentScopedOperationErrors, SpeechSynthesisError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("startVibeNarration", "/api/voice/narration/:providerInstanceId/start", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ providerInstanceId: ProviderInstanceId }),
+      payload: VibeNarrationRequest,
+      success: VibeNarrationStream,
+      error: [
+        ...EnvironmentScopedOperationErrors,
+        EnvironmentRequestInvalidError,
+        SpeechSynthesisError,
+      ],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("vibeNarrationStatus", "/api/voice/narration/status", {
+      headers: OptionalBearerHeaders,
+      payload: VibeNarrationStatusRequest,
+      success: VibeNarrationStatus,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelVibeNarration", "/api/voice/narration/cancel", {
+      headers: OptionalBearerHeaders,
+      payload: VibeNarrationCancelRequest,
+      success: HttpApiSchema.NoContent,
+      error: [...EnvironmentScopedOperationErrors, SpeechSynthesisError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

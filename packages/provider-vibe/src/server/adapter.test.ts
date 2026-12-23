@@ -2444,4 +2444,45 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       expect(vibe.seenRequests.some((request) => request.method === "turn/interrupt")).toBe(false);
     }),
   );
+
+  it.effect("renames the native Vibe session when the thread title changes", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      yield* vibe.runtime.applyThreadTitle!({
+        providerThread: vibe.providerThread,
+        title: "Renamed layout fix",
+      });
+      expect(yield* vibe.takeRequest("session/rename")).toEqual({
+        sessionId: "native-session",
+        title: "Renamed layout fix",
+      });
+      yield* vibe.runtime.applyThreadTitle!({
+        providerThread: { ...vibe.providerThread, nativeThreadRef: null },
+        title: "Ignored title",
+      });
+      // Flushes the fake's request log so the absence assertion below is ordered.
+      yield* vibe.runtime.readThreadSnapshot({ providerThread: vibe.providerThread });
+      expect(
+        vibe.seenRequests.filter((request) => request.method === "session/rename"),
+      ).toHaveLength(1);
+    }),
+  );
+
+  it.effect("keeps a rejected native rename from failing the title sync", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) =>
+        method === "session/rename"
+          ? { error: { code: "invalid_params", message: "Session title cannot be empty." } }
+          : undefined,
+      );
+      yield* vibe.runtime.applyThreadTitle!({
+        providerThread: vibe.providerThread,
+        title: "Renamed layout fix",
+      });
+      expect(yield* vibe.takeRequest("session/rename")).toEqual({
+        sessionId: "native-session",
+        title: "Renamed layout fix",
+      });
+    }),
+  );
 });

@@ -2823,6 +2823,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }),
       );
 
+    const applyThreadTitle: ProviderAdapter.ProviderAdapterSessionRuntime["applyThreadTitle"] =
+      Effect.fn("VibeAdapter.applyThreadTitle")(function* ({ providerThread, title }) {
+        const nativeSessionId = providerThread.nativeThreadRef?.nativeId;
+        if (nativeSessionId == null) return;
+        yield* connection.client
+          .request("session/rename", { sessionId: nativeSessionId, title })
+          .pipe(Effect.timeoutOption("10 seconds"), Effect.ignore);
+      });
+
     return {
       instanceId: options.instanceId,
       driver: VIBE_PROVIDER,
@@ -2856,6 +2865,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       readThreadSnapshot,
       rollbackThread,
       forkThread,
+      applyThreadTitle,
     } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
   });
 

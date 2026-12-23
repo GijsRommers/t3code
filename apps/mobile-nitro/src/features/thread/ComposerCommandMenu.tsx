@@ -303,12 +303,13 @@ function slashItems(input: {
     command: "side" | "btw" | "clear" | "fork" | "usage" | "secret",
     description: string,
   ) => {
-    if (command.includes(query)) {
+    const name = command === "usage" ? USAGE_LIMITS_COMMAND.name : command;
+    if (name.includes(query)) {
       items.push({
         id: `cmd:${command}`,
         type: "command",
         command,
-        label: `/${command}`,
+        label: `/${name}`,
         description,
       });
     }

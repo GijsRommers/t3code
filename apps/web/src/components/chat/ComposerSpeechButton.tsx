@@ -15,6 +15,7 @@ import {
   SILENT_LEVEL_HISTORY,
   useRetainedVoiceInputSession,
   useVoiceInputSessionSnapshot,
+  useVoiceInputSessionActivity,
 } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -293,9 +294,33 @@ export function ComposerDictationLevel(props: {
   );
 }
 
+function ProviderDictationPreview(props: {
+  ownerKey: string;
+  destination: ReturnType<typeof useVoiceTranscriptionDestination>;
+}) {
+  const { session } = useRetainedVoiceInputSession(props.destination);
+  const preview = useVoiceInputSessionActivity(
+    session,
+    props.ownerKey,
+    (activity) => activity.preview,
+  );
+  if (!preview?.committed) return null;
+  return (
+    <div className={cn(VOICE_LEVEL_PILL_SURFACE, "max-w-[90%] rounded-full px-3 py-1.5 text-sm")}>
+      <div className="flex justify-end overflow-hidden whitespace-nowrap">
+        <span dir="auto" className="shrink-0">
+          {preview.committed}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function ComposerDictationLevelPill(props: { ownerKey: string; live: boolean }) {
   const destination = useVoiceTranscriptionDestination();
-  if (destination.providerInstanceId !== undefined) return null;
+  if (destination.providerInstanceId !== undefined) {
+    return <ProviderDictationPreview ownerKey={props.ownerKey} destination={destination} />;
+  }
   return (
     <div
       className={cn(

@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { VibeSettings } from "../settings.ts";
@@ -27,26 +28,29 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   let activeStdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+  let exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
   const seenRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
   let processCount = 0;
   const spawner = ChildProcessSpawner.make(() =>
     Effect.gen(function* () {
       processCount++;
+      const processExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      exited = processExit;
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       activeStdout = stdout;
       yield* Effect.addFinalizer(() =>
-        Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
+        Deferred.succeed(processExit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
       );
       const sendToProcess = (message: object) => Queue.offer(stdout, frame(message));
       const decoder = new TextDecoder();
       let buffer = "";
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + processCount),
-        exitCode: Deferred.await(exited),
-        exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited", code })),
+        exitCode: Deferred.await(processExit),
+        exitStatus: Effect.map(Deferred.await(processExit), (code) => ({ _tag: "Exited", code })),
         isRunning: Effect.succeed(true),
-        kill: () => Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
+        kill: () =>
+          Deferred.succeed(processExit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),
         stdin: Sink.forEach((chunk: Uint8Array) =>
           Effect.gen(function* () {
@@ -91,7 +95,8 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     }),
   );
   const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
-  const service = makeVibeVoiceTranscription({
+  const service = yield* makeVibeVoiceTranscription({
+    cwd: "/tmp",
     settings: defaultVibeSettings,
     environment: {},
     spawner,
@@ -100,7 +105,8 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     service,
     seenRequests,
     send,
-    crash: Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1)),
+    crash: Effect.suspend(() => Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1))),
+    hasExited: Effect.suspend(() => Deferred.isDone(exited)),
   };
 });
 
@@ -108,7 +114,7 @@ const defaultVibeSettings = Schema.decodeSync(VibeSettings)({});
 const startReply = { result: { ok: true } } as const;
 const cancelReply = { result: { ok: true } } as const;
 
-it.effect("orders deltas before the final transcript and cancels when its scope closes", () =>
+it.effect("reuses only a drained session and isolates consecutive transcripts", () =>
   Effect.gen(function* () {
     const { service, seenRequests, send } = yield* fakeVibeProcess((method) => {
       if (method === "voice/transcribeStart") return startReply;
@@ -129,6 +135,9 @@ it.effect("orders deltas before the final transcript and cancels when its scope 
       Effect.forkIn(scope),
     );
 
+    expect((yield* Effect.flip(service.start({ cwd: "/tmp", language: "auto" }))).detail).toContain(
+      "already recording",
+    );
     yield* send({ method: "voice/transcriptionDelta", params: { text: "hello" } });
     expect(yield* Queue.take(events)).toEqual({ type: "delta", text: "hello" });
     yield* stream.stop;
@@ -139,8 +148,14 @@ it.effect("orders deltas before the final transcript and cancels when its scope 
     ).toEqual({ sessionId: "native-session", language: "en" });
 
     yield* Scope.close(scope, Exit.void);
-    expect(seenRequests.map((request) => request.method)).toContain("voice/transcribeCancel");
-    expect(seenRequests.map((request) => request.method)).toContain("session/delete");
+    const next = yield* service.start({ cwd: "/tmp", language: "auto" });
+    expect(seenRequests.filter((r) => r.method === "initialize")).toHaveLength(1);
+    expect(seenRequests.filter((r) => r.method === "session/start")).toHaveLength(1);
+    yield* next.stop;
+    expect(yield* Stream.runCollect(next.events.pipe(Stream.take(2)))).toEqual([
+      { type: "delta", text: " world" },
+      { type: "finished", text: " world" },
+    ]);
   }),
 );
 
@@ -182,6 +197,7 @@ it.effect("surfaces start failures and asynchronous transcription errors", () =>
     });
     expect((yield* Effect.flip(stream.stop)).detail).toBe("Mistral sign-in required");
     yield* Scope.close(scope, Exit.void);
+    expect(running.seenRequests.map((r) => r.method)).toContain("voice/transcribeCancel");
   }),
 );
 
@@ -194,4 +210,24 @@ it.effect("reports a Vibe process exit while recording without waiting for Stop"
     yield* running.crash;
     expect(yield* Stream.runHead(stream.events)).toMatchObject({ value: { type: "error" } });
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "discards cancelled workers immediately and expires stopped workers after idle time",
+  () =>
+    Effect.gen(function* () {
+      const running = yield* fakeVibeProcess((method) => {
+        if (method === "voice/transcribeStart" || method === "voice/transcribeCancel")
+          return startReply;
+        if (method === "voice/transcribeStop") return { result: { ok: true, text: "done" } };
+        return undefined;
+      });
+      const start = running.service.start({ cwd: "/tmp", language: "auto" });
+      yield* Effect.scoped(start);
+      expect(yield* running.hasExited).toBe(true);
+      yield* Effect.scoped(start.pipe(Effect.flatMap((stream) => stream.stop)));
+      expect(yield* running.hasExited).toBe(false);
+      yield* TestClock.adjust("61 seconds");
+      expect(yield* running.hasExited).toBe(true);
+    }),
 );

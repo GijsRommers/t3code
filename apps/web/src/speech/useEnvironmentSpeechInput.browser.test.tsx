@@ -57,7 +57,7 @@ const mocks = vi.hoisted(() => ({
   platforms: [] as string[],
   microphoneRequests: [] as string[],
   transcribeCalls: [] as string[],
-  nativeStarts: [] as Array<{ providerInstanceId: string; language: string }>,
+  nativeStarts: [] as Array<Parameters<typeof openProviderSpeechStream>[0]>,
   nativeFinishes: [] as string[],
   nativeCancels: 0,
   cleanupCalls: [] as string[],
@@ -482,6 +482,9 @@ it("uses declared provider-native dictation on this machine without browser capt
   expect(mocks.voice.state.phase).toBe("recording");
   expect(screen.container.childElementCount).toBe(0);
   expect(mocks.nativeStarts).toMatchObject([{ providerInstanceId: "vibe", language: "auto" }]);
+  await act(() => mocks.nativeStarts[0]!.onText({ committed: "first words", tentative: "" }));
+  await expect.element(screen.getByText("first words")).toBeVisible();
+  expect(mocks.committed).not.toHaveBeenCalled();
   expect(mocks.statusRequests).toEqual([]);
   expect(mocks.microphoneRequests).toEqual([]);
   expect(mocks.platforms).toEqual([]);

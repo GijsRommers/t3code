@@ -147,6 +147,7 @@ import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { ReadAloudBar } from "../read-aloud/ReadAloudBar.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1245,6 +1246,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const composerAccessory = useMemo(
     () => (
       <>
+        <ReadAloudBar environmentId={environmentId} threadId={threadId} />
         {shell && missingWorkspace ? (
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
@@ -1308,6 +1310,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       shell,
       sideChatsShown,
       threadRef,
+      threadId,
       toggleAgentsInspector,
     ],
   );

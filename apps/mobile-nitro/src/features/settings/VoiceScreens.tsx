@@ -81,6 +81,7 @@ import {
   voiceStatusAtom,
 } from "../../state/voice.ts";
 import { ContextMenu } from "../../ui/ContextMenu.tsx";
+import { ReadAloudSection } from "./ReadAloudSection.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { SwipeActions } from "../../ui/SwipeActions.tsx";
@@ -755,6 +756,9 @@ export function VoiceScreen() {
           onChange={(value) => void saveToggle("dictationEnabled", value)}
         />
       </GroupedSection>
+      <ReadAloudSection
+        openCloud={(environmentId) => navigation.push("CloudVoice", { environmentId })}
+      />
       <GroupedSection title={m(msg("Transcribe on"))}>
         <ChoiceRow
           title={m(msg("This device"))}

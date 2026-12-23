@@ -50,8 +50,12 @@ function EnabledReadAloudButton({
   useEffect(() => warmReadAloud(settings), [settings]);
   const gt = useGT();
   const reading = action !== "read";
-  const label =
-    action === "stop" || action === "cancel"
+  const hostAudio = settings.provider === "vibe";
+  const label = hostAudio
+    ? action === "stop" || action === "cancel"
+      ? gt`Stop narration on the selected environment`
+      : gt`Narrate on the selected environment`
+    : action === "stop" || action === "cancel"
       ? gt`Stop reading`
       : action === "resume"
         ? gt`Resume reading`
@@ -80,7 +84,11 @@ function EnabledReadAloudButton({
         }
       />
       <TooltipPopup>
-        {action === "cancel" ? gt`Cancel speech generation` : (error ?? label)}
+        {action === "cancel"
+          ? hostAudio
+            ? gt`Cancel narration on the selected environment`
+            : gt`Cancel speech generation`
+          : (error ?? label)}
       </TooltipPopup>
     </Tooltip>
   );

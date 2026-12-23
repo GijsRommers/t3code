@@ -686,10 +686,100 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
     let workspaceCwd: string | undefined;
     let lastCommands: ReturnType<typeof vibeSlashCommandsFromSkills> | undefined;
+    let contextReading: unknown;
+    let contextEventId: number | undefined;
+    let contextModel: string | undefined;
+    let contextWindow: number | null | undefined;
+    let contextVersion = 0;
+    const invalidateWindow = () => {
+      contextVersion++;
+      contextWindow = undefined;
+    };
+
+    const adoptContext = (
+      session: VibeAppServer.PublicSessionState["session"],
+      watermark: number | undefined,
+    ) => {
+      contextReading = session.contextUsage;
+      contextEventId = watermark;
+      contextModel = session.model ?? undefined;
+      invalidateWindow();
+    };
+
+    const fetchWindow = (sessionId: string) =>
+      connection.client.sessionContextRead(sessionId).pipe(
+        Effect.timeout("1 second"),
+        Effect.map(({ breakdown }) =>
+          Number.isSafeInteger(breakdown.contextWindow) && breakdown.contextWindow > 0
+            ? breakdown.contextWindow
+            : null,
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+
+    const contextSnapshot = () => {
+      const reading = asRecord(contextReading);
+      if (!reading) return null;
+      const { inputTokens = 0, outputTokens = 0 } = reading;
+      if (
+        typeof inputTokens !== "number" ||
+        typeof outputTokens !== "number" ||
+        !Number.isSafeInteger(inputTokens) ||
+        !Number.isSafeInteger(outputTokens) ||
+        inputTokens < 0 ||
+        outputTokens < 0 ||
+        !Number.isSafeInteger(inputTokens + outputTokens) ||
+        (reading["inputTokens"] === undefined && reading["outputTokens"] === undefined)
+      )
+        return null;
+      return {
+        usedTokens: inputTokens + outputTokens,
+        inputTokens,
+        outputTokens,
+        ...(contextWindow ? { maxTokens: contextWindow } : {}),
+      };
+    };
+
+    const publishContext = Effect.fnUntraced(function* () {
+      const contextUsage = contextSnapshot();
+      if (!state.thread || Equal.equals(state.thread.contextUsage ?? null, contextUsage)) return;
+      state.thread = { ...state.thread, contextUsage, updatedAt: yield* DateTime.now };
+      yield* emit({
+        type: "provider_thread.updated",
+        driver: VIBE_PROVIDER,
+        providerThread: state.thread,
+        ...(!state.activeTurn ? { sessionScoped: true } : {}),
+      });
+    });
+
     const sessionIdOf = () => state.thread?.nativeThreadRef?.nativeId ?? undefined;
     const historyReloads = new Map<string, { revision: number }>();
     const historyReloadLock = yield* Semaphore.make(1);
     const notificationProjectionLock = yield* Semaphore.make(1);
+
+    // The notification reader also delivers RPC replies. Never wait for one in a patch handler.
+    const refreshWindow = Effect.fnUntraced(function* (sessionId: string) {
+      if (contextWindow !== undefined || !contextSnapshot()) return;
+      const version = contextVersion;
+      contextWindow = null;
+      yield* fetchWindow(sessionId).pipe(
+        Effect.flatMap((limit) =>
+          notificationProjectionLock.withPermits(1)(
+            Effect.gen(function* () {
+              if (contextVersion !== version || sessionIdOf() !== sessionId || !limit) return;
+              contextWindow = limit;
+              yield* publishContext();
+            }),
+          ),
+        ),
+        Effect.forkIn(connection.scope),
+      );
+    });
+
+    const projectContext = Effect.fnUntraced(function* (sessionId: string) {
+      yield* publishContext();
+      yield* refreshWindow(sessionId);
+    });
     const hasLiveChild = () =>
       [...state.childSessions.values()].includes(true) ||
       [...state.callbackByRequest.values()].some(({ sessionId }) => sessionId !== sessionIdOf());
@@ -900,9 +990,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         for (const child of nativeState.childSessions) yield* recordChildSession(child);
       }
 
+      adoptContext(nativeState.session, watermark);
+      if (!changedSession) yield* projectContext(nativeSessionId);
       if (changedSession) {
         state.thread = {
           ...state.thread,
+          contextUsage: contextSnapshot(),
           nativeThreadRef: nativeRef(nativeSessionId),
           updatedAt,
         };
@@ -911,6 +1004,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           driver: VIBE_PROVIDER,
           providerThread: state.thread,
         });
+        yield* refreshWindow(nativeSessionId);
         const active = state.activeTurn;
         if (active) {
           const migrated = state.deferredTerminals.get(active.nativeTurnId)?.turn ?? {
@@ -1044,9 +1138,37 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return;
       }
       if (method === "session/updated") {
-        // Patches can predate the adoption snapshot. Read the current value instead of replaying them.
+        // A buffered patch can predate the session snapshot adopted on resume.
         const owner = chain;
         const patch = record["patch"];
+        const eventId = record["eventId"];
+        if (
+          currentSessionId &&
+          notificationSessionId === currentSessionId &&
+          Array.isArray(patch) &&
+          (typeof eventId !== "number" || contextEventId === undefined || eventId > contextEventId)
+        ) {
+          const changes = patch.filter((op) => {
+            const path = asRecord(op)?.["path"];
+            return (
+              path === "/model" ||
+              path === "/contextUsage" ||
+              (typeof path === "string" && path.startsWith("/contextUsage/"))
+            );
+          });
+          if (changes.length) {
+            const next = applyVibeHistoryPatch(
+              { contextUsage: contextReading, model: contextModel },
+              changes,
+            );
+            contextReading = next["contextUsage"];
+            const model = nonEmpty(next["model"]);
+            if (model !== contextModel) invalidateWindow();
+            contextModel = model;
+            if (typeof eventId === "number") contextEventId = eventId;
+            yield* projectContext(currentSessionId);
+          }
+        }
         if (
           owner &&
           !owner.stopping &&
@@ -2280,6 +2402,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }
         for (const child of nativeState.childSessions) yield* recordChildSession(child);
       }
+      adoptContext(nativeState.session, watermark);
+      if (contextSnapshot()) contextWindow = yield* fetchWindow(nativeThreadId);
       const thread: OrchestrationV2ProviderThread = {
         ...(ensureInput.existingProviderThread ?? {
           id: idAllocator.derive.providerThread({
@@ -2296,6 +2420,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           forkedFrom: null,
           createdAt: updatedAt,
         }),
+        contextUsage: contextSnapshot(),
         providerInstanceId: options.instanceId,
         providerSessionId,
         ...(nativeState.session.goal !== undefined
@@ -2700,6 +2825,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (modelWrite.rejected || modelWrite.failures?.length) {
         return yield* modelWriteRejected(modelWrite);
       }
+      yield* notificationProjectionLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (contextModel === modelAlias || sessionIdOf() !== nativeSessionId) return;
+          contextModel = modelAlias;
+          invalidateWindow();
+          yield* projectContext(nativeSessionId);
+        }),
+      );
       const mcpSession = yield* mcpSessions.read(turnInput.threadId);
       const hasDeviceTools = mcpSession?.capabilities?.has("device") === true;
       const hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;

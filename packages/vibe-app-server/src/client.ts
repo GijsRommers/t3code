@@ -85,6 +85,7 @@ const PublicSession = Schema.Struct({
   updatedAt: Schema.optional(Schema.Number),
   cwd: Schema.optional(Schema.NullOr(Schema.String)),
   model: Schema.optional(Schema.NullOr(Schema.String)),
+  contextUsage: Schema.optional(Schema.Unknown),
   tokenUsage: Schema.optional(Schema.NullOr(TokenUsage)),
   capabilities: Schema.optional(Schema.Struct({ supportsGoals: Schema.optional(Schema.Boolean) })),
   loops: Schema.optional(Schema.Array(Schema.Unknown)),
@@ -409,6 +410,14 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
     sessionStart: (params: unknown) => typed("session/start", SessionStateResult, params),
     sessionResume: (input: { sessionId: string; agentConfig?: unknown; historyLimit?: number }) =>
       typed("session/resume", SessionStateResult, input),
+    sessionContextRead: (sessionId: string) =>
+      typed(
+        "session/context/read",
+        Schema.Struct({
+          breakdown: Schema.Struct({ contextWindow: Schema.Number }),
+        }),
+        { sessionId },
+      ),
     sessionRead: (input: { sessionId: string; history?: unknown; turns?: unknown }) =>
       typed("session/read", SessionStateResult, input),
     sessionList: (params?: unknown) => typed("session/list", SessionListResult, params ?? {}),

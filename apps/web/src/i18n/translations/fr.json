@@ -5432,6 +5432,8 @@
   "d476966d0432c477": ["Réinitialisé ", ["time"]],
   "48ccf4190b671dc7": ["Réinitialisation ", ["time"]],
   "80dfbd830cae1af9": "Heure de réinitialisation indisponible ; réessayez manuellement",
+  "0324a6cbf2214f3e": "Limite d’utilisation de Vibe atteinte",
+  "111258ba45c4a78f": "Trop de requêtes vers Vibe. Réessayez dans quelques instants.",
   "79a3055f03746fc2": "Limite d’utilisation ChatGPT atteinte",
   "17c5901350cb0438": "Vous avez atteint la limite de votre espace de travail pour l’utilisation de votre forfait ChatGPT dans d’autres apps.",
   "c91d9833437dbf90": "L’heure de réinitialisation est passée. Relancez le fil manuellement.",

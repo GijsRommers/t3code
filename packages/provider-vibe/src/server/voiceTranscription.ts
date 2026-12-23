@@ -4,6 +4,8 @@ import {
   type ProviderVoiceTranscriptionEvent,
 } from "@t3tools/provider-core/server/voiceTranscription";
 import * as VibeAppServer from "@t3tools/vibe-app-server/client";
+import { VibeAppServerRequestError } from "@t3tools/vibe-app-server/errors";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as RcRef from "effect/RcRef";
 import * as Semaphore from "effect/Semaphore";
@@ -14,17 +16,42 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { VibeSettings } from "../settings.ts";
 import { spawnVibeAppServer } from "./appServerSupport.ts";
+import { exhaustedVibeAllowance, accountViewToUsageLimits } from "./usageLimits.ts";
+import { asRecord } from "./record.ts";
 
+const isRequestError = Schema.is(VibeAppServerRequestError);
 const isVoiceError = Schema.is(ProviderVoiceTranscriptionError);
 const decodeDelta = Schema.decodeUnknownEffect(VibeAppServer.VoiceTranscriptionDelta);
 
 const voiceError = (detail: string, cause?: unknown) =>
   new ProviderVoiceTranscriptionError({ detail, ...(cause === undefined ? {} : { cause }) });
 
-const mapVoiceError = (cause: unknown) =>
-  isVoiceError(cause)
-    ? cause
-    : voiceError("Vibe dictation failed. Check the Vibe app server and try again.", cause);
+const allowanceMessage =
+  "Vibe dictation is unavailable because the usage limit was reached. Check Vibe usage or switch dictation providers in Settings → Voice.";
+const throttleMessage = "Vibe dictation is rate limited. Try again shortly.";
+
+function dictationLimit(message: string) {
+  if (
+    /\b402\b|payment required|usage[ _-]limit|quota[ _-]exceeded|exceeded (?:your |the )?(?:monthly )?quota|insufficient (?:credits|balance)|budget exceeded/i.test(
+      message,
+    )
+  )
+    return allowanceMessage;
+  if (/\b429\b|rate[ _-]limit|too many requests/i.test(message)) return throttleMessage;
+  return undefined;
+}
+
+const mapVoiceError = (cause: unknown) => {
+  if (isVoiceError(cause)) return cause;
+  if (isRequestError(cause)) {
+    const message = asRecord(cause.cause)?.["message"];
+    const limit =
+      dictationLimit(cause.code) ??
+      (typeof message === "string" ? dictationLimit(message) : undefined);
+    if (limit) return voiceError(limit, cause);
+  }
+  return voiceError("Vibe dictation failed. Check the Vibe app server and try again.", cause);
+};
 
 export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make")(
   function* (input: {
@@ -79,6 +106,38 @@ export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make
           current = yield* RcRef.get(worker);
         }
         const { client, sessionId } = current;
+        // A realtime connection can close without a billing error. Read the allowance only on
+        // failure, outside the JSON-RPC notification handler that also delivers account/read.
+        const allowanceFailure = yield* Effect.cached(
+          client.accountRead(sessionId).pipe(
+            Effect.zipWith(DateTime.now, (account, now) => {
+              const limits = accountViewToUsageLimits(account, DateTime.formatIso(now));
+              const nowMs = DateTime.toEpochMillis(now);
+              const allowance = exhaustedVibeAllowance(limits, nowMs);
+              if (!allowance) return undefined;
+              const reset = allowance.resetAt;
+              return reset
+                ? `Vibe dictation has reached its usage limit. Resets ${DateTime.toDateUtc(DateTime.makeUnsafe(reset)).toUTCString()}.`
+                : allowanceMessage;
+            }),
+            Effect.timeout("2 seconds"),
+            Effect.orElseSucceed(() => undefined),
+          ),
+        );
+        const explain = (message: string) => {
+          const limit = dictationLimit(message);
+          if (!limit && !/connection closed|websocket|http 403/i.test(message))
+            return Effect.succeed(message);
+          return allowanceFailure.pipe(Effect.map((notice) => notice ?? limit ?? message));
+        };
+        const explainError = (error: unknown) => {
+          const mapped = mapVoiceError(error);
+          return explain(mapped.detail).pipe(
+            Effect.flatMap((detail) =>
+              Effect.fail(detail === mapped.detail ? mapped : voiceError(detail)),
+            ),
+          );
+        };
         let finished = false;
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
@@ -124,11 +183,15 @@ export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make
           );
         });
 
-        const response = yield* client.voiceTranscribeStart({ sessionId, language });
+        const response = yield* client
+          .voiceTranscribeStart({ sessionId, language })
+          .pipe(Effect.catch(explainError));
         if (!response.ok) {
-          return yield* voiceError(
-            response.error ||
-              "Vibe could not start dictation. Check microphone access and sign-in.",
+          return yield* explainError(
+            voiceError(
+              response.error ||
+                "Vibe could not start dictation. Check microphone access and sign-in.",
+            ),
           );
         }
 
@@ -154,9 +217,18 @@ export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make
               }).pipe(Effect.asVoid);
             }),
           );
-        }).pipe(Effect.mapError(mapVoiceError));
+        }).pipe(Effect.catch(explainError));
 
-        return { events: Stream.fromQueue(events), stop };
+        return {
+          events: Stream.fromQueue(events).pipe(
+            Stream.mapEffect((event): Effect.Effect<ProviderVoiceTranscriptionEvent> =>
+              event.type === "error"
+                ? explain(event.message).pipe(Effect.map((message) => ({ ...event, message })))
+                : Effect.succeed(event),
+            ),
+          ),
+          stop,
+        };
       },
       (effect) => effect.pipe(Effect.mapError(mapVoiceError)),
     );

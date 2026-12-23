@@ -1,6 +1,8 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  VIBE_USAGE_LIMIT_CODE,
+  VIBE_RATE_LIMIT_CODE,
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
@@ -57,6 +59,13 @@ function failedThread(
 describe("UsageLimitRecoveryCard", () => {
   // Older servers report ChatGPT sharing limits as provider errors and may store a reset.
   it.each([
+    [
+      VIBE_USAGE_LIMIT_CODE,
+      "usage_limit",
+      new Date(DAY_MS).toISOString(),
+      ["Manage usage", "Resume at reset", "Snooze until reset"],
+    ],
+    [VIBE_RATE_LIMIT_CODE, "usage_limit", null, []],
     [CHATGPT_USAGE_LIMIT_CODE, "usage_limit", null, ["Manage usage"]],
     [CHATGPT_WORKSPACE_USAGE_LIMIT_CODE, "usage_limit", null, ["Copy request for admin"]],
     [
@@ -65,7 +74,7 @@ describe("UsageLimitRecoveryCard", () => {
       new Date(DAY_MS).toISOString(),
       ["Manage usage", "Resume at reset", "Snooze until reset"],
     ],
-  ])("shows one ChatGPT notice for %s (%s, reset %s)", (code, errorClass, resetAt, actions) => {
+  ])("shows one recovery notice for %s (%s, reset %s)", (code, errorClass, resetAt, actions) => {
     using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
     vi.useFakeTimers({ now: 0 });
     const container = document.createElement("div");
@@ -79,7 +88,13 @@ describe("UsageLimitRecoveryCard", () => {
         />,
       ),
     );
-    expect(container.textContent).toContain("ChatGPT usage limit reached");
+    expect(container.textContent).toContain(
+      code === VIBE_RATE_LIMIT_CODE
+        ? "Vibe is rate limited"
+        : code === VIBE_USAGE_LIMIT_CODE
+          ? "Vibe usage limit reached"
+          : "ChatGPT usage limit reached",
+    );
     expect(container.textContent).not.toContain("did not report a reset time");
     expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
       actions,

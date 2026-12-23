@@ -214,6 +214,12 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           instanceId,
           settings: effectiveConfig,
           environment: processEnv,
+          refreshLimits: snapshot.refreshUsage!().pipe(
+            Effect.timeoutOption("3 seconds"),
+            Effect.ignore,
+            Effect.andThen(Ref.get(account)),
+            Effect.map((sample) => sample?.usageLimits),
+          ),
           onWorkspaceRescan: (cwd) => Queue.offer(rescans, cwd).pipe(Effect.asVoid),
           onSessionAuthenticationRequired: Ref.set(account, {
             auth: { status: "unauthenticated", type: "vibe", label: "Vibe" },

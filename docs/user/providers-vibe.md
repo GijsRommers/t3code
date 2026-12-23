@@ -1,0 +1,20 @@
+# Mistral Vibe
+
+1. Install Mistral Vibe on the computer running your T3 Code environment. For example, run `uv tool install mistral-vibe`.
+2. Run `vibe` there and sign in. To use an API key instead, set `MISTRAL_API_KEY` in the Vibe provider's environment variables.
+3. Enable **Vibe** in **Settings → Providers**. If T3 Code can't find it, set **Binary path** to the installed `vibe-app-server` executable.
+4. Choose a Vibe model in the composer. Models that offer different thinking levels also show a **Thinking** control.
+
+To use a local model, enable **Use a local model** and enter the OpenAI-compatible API URL and model ID. On a remote environment, `localhost` means the remote computer.
+
+## Working in a thread
+
+Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` followed by an objective to start a goal on versions that support it. Use `/goal pause`, `/goal resume`, or `/goal clear` to manage it.
+
+When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. Forks use a [portable handoff](./portable-handoffs.md).
+
+## Usage and voice
+
+Use `/usage` to check your monthly allowance and any weekly cap. If both are exhausted, the later reset determines when work can resume. If Vibe reports a limit and a future reset time, choose **Resume at reset** to retry automatically or **Snooze until reset** to hide the thread until then. A temporary rate limit usually clears sooner. Wait briefly and try again.
+
+[Native dictation](./voice-input.md) uses Vibe's account and the microphone on the computer running Vibe. If the allowance runs out, choose another provider in **Settings → Voice**. Mistral cloud dictation uses a separately configured API key. For spoken replies, see [Read replies aloud](./composer.md#read-replies-aloud).

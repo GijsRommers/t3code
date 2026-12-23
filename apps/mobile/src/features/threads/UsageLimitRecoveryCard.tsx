@@ -8,6 +8,9 @@ import {
 } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  MISTRAL_USAGE_URL,
+  VIBE_USAGE_LIMIT_CODE,
+  VIBE_RATE_LIMIT_CODE,
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
@@ -65,6 +68,8 @@ export function UsageLimitRecoveryCard({
   const [actionPending, setActionPending] = useState(false);
   const code = thread.runtime?.lastErrorCode;
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
+  const vibeLimit = code === VIBE_USAGE_LIMIT_CODE;
+  const throttled = code === VIBE_RATE_LIMIT_CODE;
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   if (
@@ -151,28 +156,32 @@ export function UsageLimitRecoveryCard({
         run: () => {
           setError(null);
           setActionPending(true);
-          void tryOpenExternalUrl(CHATGPT_USAGE_URL)
+          void tryOpenExternalUrl(vibeLimit ? MISTRAL_USAGE_URL : CHATGPT_USAGE_URL)
             .then((opened) => {
               if (!opened)
-                setError(gt`Could not open ChatGPT. Go to chatgpt.com → Settings → Usage.`);
+                setError(
+                  vibeLimit
+                    ? gt`Could not open link`
+                    : gt`Could not open ChatGPT. Go to chatgpt.com → Settings → Usage.`,
+                );
             })
             .finally(() => setActionPending(false));
         },
       };
   return (
     <View
-      accessibilityRole={chatGptLimit ? "alert" : undefined}
+      accessibilityRole={chatGptLimit || vibeLimit || throttled ? "alert" : undefined}
       className="mx-3 mb-2 flex-row gap-2 rounded-xl border border-warning-foreground/25 bg-screen p-3"
     >
-      {chatGptLimit ? (
+      {chatGptLimit || vibeLimit ? (
         <View className="pt-0.5">
-          <ProviderIcon provider="codex" size={16} />
+          <ProviderIcon provider={vibeLimit ? "vibe" : "codex"} size={16} />
         </View>
       ) : null}
       <View className="min-w-0 flex-1 gap-1">
-        {chatGptLimit ? (
+        {chatGptLimit || vibeLimit ? (
           <Text className="text-sm font-t3-medium text-foreground">
-            <T>ChatGPT usage limit reached</T>
+            {vibeLimit ? gt`Vibe usage limit reached` : <T>ChatGPT usage limit reached</T>}
           </Text>
         ) : null}
         <Text
@@ -184,25 +193,29 @@ export function UsageLimitRecoveryCard({
             ? copied
               ? gt`Request copied. Send it to your workspace admin.`
               : gt`You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.`
-            : chatGptLimit
-              ? (resetText ?? gt`Review your usage settings in ChatGPT.`)
-              : retryPending
-                ? gt`Usage limit reached. Waiting to retry.`
-                : resetDate !== null
-                  ? resumesUpcoming
-                    ? gt`Usage limit reached. Resumes ${{ date: resetDate }}.`
-                    : resetPassed
-                      ? gt`Usage limit reached. Reset ${{ date: resetDate }}.`
-                      : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
-                  : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
+            : throttled
+              ? gt`Vibe is rate limited. Try again shortly.`
+              : vibeLimit
+                ? (resetText ?? gt`Retry manually when your limit is available.`)
+                : chatGptLimit
+                  ? (resetText ?? gt`Review your usage settings in ChatGPT.`)
+                  : retryPending
+                    ? gt`Usage limit reached. Waiting to retry.`
+                    : resetDate !== null
+                      ? resumesUpcoming
+                        ? gt`Usage limit reached. Resumes ${{ date: resetDate }}.`
+                        : resetPassed
+                          ? gt`Usage limit reached. Reset ${{ date: resetDate }}.`
+                          : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
+                      : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
         </Text>
         {workspaceLimit && isRetry && resumes && resetText !== null ? (
           <Text className="text-sm text-foreground-muted">{resetText}</Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || vibeLimit || canSchedule ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
-            {chatGptLimit ? (
+            {chatGptLimit || vibeLimit ? (
               <RecoveryAction
                 label={action.label}
                 role={action.role}

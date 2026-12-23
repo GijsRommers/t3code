@@ -57,6 +57,9 @@ import {
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import { VIBE_RATE_LIMIT_CODE, VIBE_USAGE_LIMIT_CODE } from "@t3tools/shared/usageLimits";
+import { exhaustedVibeAllowance } from "./usageLimits.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { withAgentDeviceEnvironment } from "@t3tools/provider-core/server/mcpSession";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -101,6 +104,7 @@ export interface VibeAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: VibeSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly refreshLimits?: Effect.Effect<ServerProviderUsageLimits | undefined>;
   readonly onWorkspaceRescan?: (cwd: string) => Effect.Effect<void>;
   readonly onSessionAttached?: (
     client: VibeClient,
@@ -154,16 +158,21 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
       code,
     });
   }
-  const rateLimited = code === "rate_limit" || code === "usage_limit";
   const httpStatus = details?.["httpStatus"];
+  if (code === "usage_limit" || httpStatus === 402 || code === "rate_limit" || httpStatus === 429) {
+    const throttled = code === "rate_limit" || (code !== "usage_limit" && httpStatus === 429);
+    return makeProviderFailure({
+      class: "usage_limit",
+      code: throttled ? VIBE_RATE_LIMIT_CODE : VIBE_USAGE_LIMIT_CODE,
+      message: throttled ? "Vibe is rate limited. Try again shortly." : "Vibe usage limit reached.",
+    });
+  }
   const unavailable = typeof httpStatus === "number" && httpStatus >= 500;
   return makeProviderFailure({
-    message: rateLimited
-      ? "Vibe usage limit reached."
-      : unavailable
-        ? `Mistral's API is unavailable (HTTP ${httpStatus}). Try again later.`
-        : "Vibe turn failed.",
-    class: rateLimited ? "usage_limit" : "provider_error",
+    message: unavailable
+      ? `Mistral's API is unavailable (HTTP ${httpStatus}). Try again later.`
+      : "Vibe turn failed.",
+    class: "provider_error",
     code: typeof code === "number" || typeof code === "string" ? String(code) : null,
   });
 }
@@ -2712,6 +2721,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       });
       const promptText = t3OrchestrationPrompt({
         prompt: command ? "" : message.text,
+        nativeSubagents: false,
         hasT3Mcp: mcpSession !== undefined,
         hasDeviceTools,
         hasBrowserTools,
@@ -3670,7 +3680,35 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       providerSession,
       // Fail the event stream when the app-server process dies so pumps don't wait forever.
       events: Stream.merge(
-        Stream.fromPubSub(events),
+        // The JSON-RPC reader delivers both terminal notifications and account/read replies.
+        // Refresh from the consumer so the reader stays free to deliver that reply.
+        Stream.fromPubSub(events).pipe(
+          Stream.mapEffect((event): Effect.Effect<ProviderAdapter.ProviderAdapterEvent> => {
+            const refresh = options.refreshLimits;
+            if (
+              event.type !== "turn.terminal" ||
+              event.status !== "failed" ||
+              event.failure.class !== "usage_limit" ||
+              !refresh
+            )
+              return Effect.succeed(event);
+            return Effect.gen(function* () {
+              const limits = yield* refresh;
+              const now = DateTime.toEpochMillis(yield* DateTime.now);
+              const allowance = exhaustedVibeAllowance(limits, now);
+              if (!allowance) return event;
+              return {
+                ...event,
+                failure: makeProviderFailure({
+                  class: "usage_limit",
+                  code: VIBE_USAGE_LIMIT_CODE,
+                  message: "Vibe usage limit reached.",
+                  resetAt: allowance.resetAt,
+                }),
+              };
+            });
+          }),
+        ),
         Stream.fromEffect(Deferred.await(termination)),
       ),
       ensureThread,

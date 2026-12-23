@@ -7,6 +7,9 @@ import {
 } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  MISTRAL_USAGE_URL,
+  VIBE_USAGE_LIMIT_CODE,
+  VIBE_RATE_LIMIT_CODE,
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
@@ -81,6 +84,8 @@ function UsageLimitRecoveryCardContent(props: {
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
   const code = thread.runtime?.lastErrorCode;
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
+  const vibeLimit = code === VIBE_USAGE_LIMIT_CODE;
+  const throttled = code === VIBE_RATE_LIMIT_CODE;
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   if (
@@ -152,11 +157,13 @@ function UsageLimitRecoveryCardContent(props: {
           setError(null);
           setActionPending(true);
           void t3Platform()
-            .openURL(CHATGPT_USAGE_URL)
+            .openURL(vibeLimit ? MISTRAL_USAGE_URL : CHATGPT_USAGE_URL)
             .then((opened) => {
               if (!opened)
                 setError(
-                  mNow(msg("Could not open ChatGPT. Go to chatgpt.com → Settings → Usage.")),
+                  vibeLimit
+                    ? mNow(msg("Could not open link"))
+                    : mNow(msg("Could not open ChatGPT. Go to chatgpt.com → Settings → Usage.")),
                 );
             })
             .finally(() => setActionPending(false));
@@ -170,21 +177,25 @@ function UsageLimitRecoveryCardContent(props: {
             "You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.",
           ),
         )
-    : chatGptLimit
-      ? (resetText ?? m(msg("Review your usage settings in ChatGPT.")))
-      : retryPending
-        ? m(msg("Usage limit reached. Waiting to retry."))
-        : resetDate !== null
-          ? resumesUpcoming
-            ? m(msg`Usage limit reached. Resumes ${{ date: resetDate }}.`)
-            : resetPassed
-              ? m(msg`Usage limit reached. Reset ${{ date: resetDate }}.`)
-              : m(msg`Usage limit reached. Resets ${{ date: resetDate }}.`)
-          : m(
-              msg(
-                "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
-              ),
-            );
+    : throttled
+      ? m(msg("Vibe is rate limited. Try again shortly."))
+      : vibeLimit
+        ? (resetText ?? m(msg("Retry manually when your limit is available.")))
+        : chatGptLimit
+          ? (resetText ?? m(msg("Review your usage settings in ChatGPT.")))
+          : retryPending
+            ? m(msg("Usage limit reached. Waiting to retry."))
+            : resetDate !== null
+              ? resumesUpcoming
+                ? m(msg`Usage limit reached. Resumes ${{ date: resetDate }}.`)
+                : resetPassed
+                  ? m(msg`Usage limit reached. Reset ${{ date: resetDate }}.`)
+                  : m(msg`Usage limit reached. Resets ${{ date: resetDate }}.`)
+              : m(
+                  msg(
+                    "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
+                  ),
+                );
 
   return (
     <View
@@ -195,15 +206,15 @@ function UsageLimitRecoveryCardContent(props: {
         cornerRadius: 12,
       }}
     >
-      {chatGptLimit ? (
+      {chatGptLimit || vibeLimit ? (
         <View layout={{ paddingTop: 2 }}>
-          <ProviderIcon driver="codex" size={16} />
+          <ProviderIcon driver={vibeLimit ? "vibe" : "codex"} size={16} />
         </View>
       ) : null}
       <View layout={{ flex: 1, gap: 4 }}>
-        {chatGptLimit ? (
+        {chatGptLimit || vibeLimit ? (
           <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
-            {m(msg("ChatGPT usage limit reached"))}
+            {vibeLimit ? m(msg("Vibe usage limit reached")) : m(msg("ChatGPT usage limit reached"))}
           </Text>
         ) : null}
         <Text fontSize={14} color={chatGptLimit ? theme.muted : theme.warningForeground}>
@@ -214,7 +225,7 @@ function UsageLimitRecoveryCardContent(props: {
             {resetText}
           </Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || vibeLimit || canSchedule ? (
           // The margins cancel the 44 pt touch height so the links sit 8 pt under the text.
           <View
             layout={{
@@ -225,7 +236,7 @@ function UsageLimitRecoveryCardContent(props: {
               marginBottom: -12,
             }}
           >
-            {chatGptLimit ? (
+            {chatGptLimit || vibeLimit ? (
               <RecoveryAction label={action.label} disabled={actionPending} onPress={action.run} />
             ) : null}
             {canSchedule ? (

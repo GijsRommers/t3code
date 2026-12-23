@@ -34,12 +34,14 @@ describe("vibeModelsFromConfig", () => {
   });
 });
 
-describe("vibeTurnFailure", () => {
-  it("classifies Vibe's rate-limit code as usage_limit", () => {
-    expect(vibeTurnFailure({ code: "rate_limit", message: "raw provider error" })).toMatchObject({
-      class: "usage_limit",
-      code: "rate_limit",
-      message: "Vibe usage limit reached.",
-    });
+it("distinguishes Vibe throttling from billing failures", () => {
+  expect(vibeTurnFailure({ code: "usage_limit" })).toMatchObject({
+    class: "usage_limit",
+    code: "vibe_usage_limit",
   });
+  expect(vibeTurnFailure({ code: "backend_error", details: { httpStatus: 429 } })).toMatchObject({
+    class: "usage_limit",
+    code: "vibe_rate_limit",
+  });
+  expect(vibeTurnFailure({ code: "rate_limit" }).resetAt).toBeUndefined();
 });

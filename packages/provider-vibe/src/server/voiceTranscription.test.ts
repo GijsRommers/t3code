@@ -231,3 +231,62 @@ it.effect(
       expect(yield* running.hasExited).toBe(true);
     }),
 );
+
+it.effect("reports billing failures during recording and distinguishes throttling at Stop", () =>
+  Effect.gen(function* () {
+    const running = yield* fakeVibeProcess((method) => {
+      if (method === "voice/transcribeStart") return startReply;
+      if (method === "voice/transcribeCancel") return cancelReply;
+      if (method === "voice/transcribeStop")
+        return { error: { code: "rate_limit", message: "Too many requests" } };
+      return undefined;
+    });
+    yield* Effect.gen(function* () {
+      const stream = yield* running.service.start({ cwd: "/tmp", language: "auto" });
+      yield* running.send({
+        method: "voice/transcriptionDelta",
+        params: { error: "server rejected WebSocket connection: HTTP 402" },
+      });
+      const event = yield* Stream.runHead(stream.events);
+      expect(event).toMatchObject({
+        value: { type: "error", message: expect.stringContaining("usage limit") },
+      });
+      expect((yield* Effect.flip(stream.stop)).detail).toContain("usage limit");
+    }).pipe(Effect.scoped);
+    const next = yield* running.service.start({ cwd: "/tmp", language: "auto" });
+    expect((yield* Effect.flip(next.stop)).detail).toContain("rate limited");
+  }),
+);
+
+it.effect("checks an ambiguous dictation disconnect against the active Vibe allowance", () =>
+  Effect.gen(function* () {
+    const running = yield* fakeVibeProcess((method) => {
+      if (method === "voice/transcribeStart") return startReply;
+      if (method === "voice/transcribeCancel") return cancelReply;
+      if (method === "account/read")
+        return {
+          result: {
+            account: {
+              status: "ready",
+              budget: {
+                usagePercentage: 30,
+                paygEnabled: false,
+                windows: [{ name: "week", usagePercentage: 100, resetsAt: "2099-01-02T00:00:00Z" }],
+              },
+            },
+          },
+        };
+      return undefined;
+    });
+    const stream = yield* running.service.start({ cwd: "/tmp", language: "auto" });
+    yield* running.send({
+      method: "voice/transcriptionDelta",
+      params: { error: "Connection closed before the recording finished" },
+    });
+    expect(yield* Stream.runHead(stream.events)).toMatchObject({
+      value: { type: "error", message: expect.stringContaining("usage limit") },
+    });
+    expect((yield* Effect.flip(stream.stop)).detail).toContain("02 Jan 2099");
+    expect(running.seenRequests.filter(({ method }) => method === "account/read")).toHaveLength(1);
+  }),
+);

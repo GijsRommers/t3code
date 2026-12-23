@@ -2012,10 +2012,17 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const stored = connection.canInspectStoredSession
           ? yield* connection.client
               .sessionRead({ sessionId: nativeId, history: { limit: 500 }, turns: { limit: 10 } })
-              .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError))
+              .pipe(
+                Effect.timeout("5 seconds"),
+                Effect.mapError((cause) =>
+                  cause._tag === "VibeAppServerRequestError" && cause.code === "not_found"
+                    ? protocolError(cause)
+                    : unconfirmed("Vibe could not inspect the saved session.", cause),
+                ),
+              )
           : undefined;
         if (stored && stored.state.session.id !== nativeId)
-          return yield* adapterError("Vibe returned another session.");
+          return yield* unconfirmed("Vibe returned another session.");
         const goal = stored ? stored.state.session.goal : ensureInput.existingProviderThread?.goal;
         if (
           goal &&
@@ -2028,7 +2035,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                   goalTurnNotice(stored.state, t.id, stored.state.session.goal.goalId)),
             ))
         )
-          yield* replaceConnection(true);
+          yield* replaceConnection(true).pipe(
+            Effect.mapError((cause) =>
+              unconfirmed("Vibe could not restore the goal hooks.", cause),
+            ),
+          );
       }
       const mcpSession = yield* mcpSessions.read(ensureInput.threadId);
       // No `worktree`: T3 already owns the checkout, so Vibe runs in place at `cwd`. Vibe
@@ -2126,7 +2137,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               cause,
             });
           }
-          if (nativeId !== undefined && unconfirmedRequest(cause)) {
+          if (nativeId !== undefined && (attached.interactive || unconfirmedRequest(cause))) {
             return unconfirmed("Vibe did not confirm the session resume.", cause);
           }
           return protocolError(
@@ -2152,10 +2163,20 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         // Only stop a positively identified goal continuation, never all work on cold resume.
         yield* attached.client
           .turnInterrupt({ sessionId: nativeId, expectedTurnId: leftover.id })
-          .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          .pipe(
+            Effect.timeout("5 seconds"),
+            Effect.mapError((cause) =>
+              unconfirmed("Vibe did not confirm interruption of the previous goal turn.", cause),
+            ),
+          );
         const confirmed = yield* attached.client
           .sessionRead({ sessionId: nativeId, history: { limit: 500 }, turns: { limit: 500 } })
-          .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          .pipe(
+            Effect.timeout("5 seconds"),
+            Effect.mapError((cause) =>
+              unconfirmed("Vibe could not verify the previous goal turn stopped.", cause),
+            ),
+          );
         if (
           confirmed.runtimeGeneration !== started.runtimeGeneration ||
           confirmed.state.session.id !== nativeId ||

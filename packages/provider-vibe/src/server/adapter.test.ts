@@ -402,7 +402,85 @@ const rollbackToFirstTurn = (
 // Built per test: the MCP session registry and the host's temp directory are per-test state.
 const describeVibe = it.layer(layerTest, { buildPerTest: true });
 
+const activeGoal = {
+  goalId: "g",
+  revision: 1,
+  objectiveRevision: 1,
+  objective: "Fix layout",
+  status: "active",
+  tokensUsed: 0,
+  timeUsedSeconds: 0,
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const goalHandshake = {
+  result: {
+    serverInfo: { name: "vibe-app-server", version: "3.2.9" },
+    protocolVersion: 1,
+    registeredClientHooks: ["t3-goal-pre_agent", "t3-goal-pre_llm", "t3-goal-pre_tool"],
+  },
+};
+
 describeVibe("Vibe adapter against an in-memory app-server", (it) => {
+  it.effect.each(["inspect", "hooks", "interrupt", "confirm"] as const)(
+    "preserves the native session when cold goal recovery times out during %s",
+    (stage) =>
+      Effect.gen(function* () {
+        const { providerThread } = yield* openFakeVibe();
+        const sessionId = "native-session";
+        const result = {
+          runtimeGeneration: "generation",
+          state: {
+            session: { id: sessionId, goal: activeGoal, loops: [] },
+            turns: [nativeTurn("leftover", "in_progress")],
+            turnQueue: { items: [], paused: false },
+            history: [
+              {
+                type: "notice",
+                sessionId,
+                turnId: "leftover",
+                detail: { kind: "goal", event: "continued", goalId: activeGoal.goalId },
+              },
+            ],
+          },
+        };
+        let resumed = false;
+        let initialized = false;
+        const vibe = yield* openFakeVibe((method) => {
+          if (method === "initialize") {
+            if (initialized && stage === "hooks") return { noReply: true };
+            initialized = true;
+            return goalHandshake;
+          }
+          if (method === "session/resume") {
+            resumed = true;
+            return { result };
+          }
+          if (method === "session/read")
+            return stage === "inspect" || resumed ? { noReply: true } : { result };
+          if (method === "turn/interrupt" && stage === "interrupt") return { noReply: true };
+          return undefined;
+        }, providerThread);
+        const recovery = yield* vibe.runtime
+          .ensureThread({
+            threadId: vibe.threadId,
+            modelSelection: vibe.modelSelection,
+            runtimePolicy: vibe.runtimePolicy,
+            existingProviderThread: providerThread,
+          })
+          .pipe(Effect.result, Effect.forkScoped({ startImmediately: true }));
+        yield* vibe.takeRequest("session/read");
+        if (stage === "hooks") yield* vibe.takeRequest("initialize");
+        else if (stage !== "inspect") yield* vibe.takeRequest("turn/interrupt");
+        if (stage === "confirm") yield* vibe.takeRequest("session/read");
+        yield* TestClock.adjust(stage === "hooks" ? "30 seconds" : "5 seconds");
+        expect(yield* Fiber.join(recovery)).toMatchObject({
+          failure: { _tag: "ProviderAdapterProtocolError", outcomeUnknown: true },
+        });
+      }),
+  );
+
   it.effect.each([
     "lost successor",
     "terminal during approval",
@@ -412,17 +490,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
   ] as const)("validates native goal lineage and handles %s", (scenario) =>
     Effect.gen(function* () {
       const sessionId = "native-session";
-      const goal = {
-        goalId: "g",
-        revision: 1,
-        objectiveRevision: 1,
-        objective: "Fix layout",
-        status: "active",
-        tokensUsed: 0,
-        timeUsedSeconds: 0,
-        createdAt: 1,
-        updatedAt: 1,
-      };
+      const goal = activeGoal;
       let nativeId = "native";
       const effect = { kind: "shell", input: { command: "true" } };
       const callback = {
@@ -458,14 +526,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       let inputEntryId: string | null = null;
       let continued = false;
       const vibe = yield* openFakeVibe((method, params) => {
-        if (method === "initialize")
-          return {
-            result: {
-              serverInfo: { name: "vibe-app-server", version: "3.2.9" },
-              protocolVersion: 1,
-              registeredClientHooks: ["t3-goal-pre_agent", "t3-goal-pre_llm", "t3-goal-pre_tool"],
-            },
-          };
+        if (method === "initialize") return goalHandshake;
         if (method === "session/turns/list")
           return { result: { items: [nativeTurn("native", "completed")] } };
         if (method === "session/read")

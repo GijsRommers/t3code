@@ -1,0 +1,132 @@
+import * as NodeUtil from "node:util";
+import type { PublicGoal, PublicSessionState } from "@t3tools/vibe-app-server/client";
+import { asRecord } from "./record.ts";
+
+export const goalHooks = ["pre_agent", "pre_llm", "pre_tool"].map((type) => ({
+  type,
+  id: "t3-goal-" + type,
+  onError: "block",
+  timeoutSeconds: 10,
+}));
+
+export function sameGoal(expected: PublicGoal, current: PublicGoal | null | undefined) {
+  return (
+    current?.goalId === expected.goalId &&
+    current.revision === expected.revision &&
+    current.objectiveRevision === expected.objectiveRevision &&
+    current.objective === expected.objective &&
+    current.status === expected.status
+  );
+}
+
+export function matchesGoalPrompt(input: unknown, goal: PublicGoal) {
+  const prompt = asRecord(input)?.["prompt"];
+  const escaped = goal.objective
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  return (
+    typeof prompt === "string" &&
+    prompt.includes(`<goal_objective>\n${escaped}\n</goal_objective>`) &&
+    prompt.includes(`\nGoal state: revision ${goal.objectiveRevision},`)
+  );
+}
+
+export function goalTurnNotice(state: PublicSessionState, turnId: string, goalId: string) {
+  const entries = (state.history ?? [])
+    .map(asRecord)
+    .filter((e) => e?.["sessionId"] === state.session.id && e["turnId"] === turnId);
+  const notices = entries.filter((entry) => {
+    const detail = asRecord(entry?.["detail"]);
+    return (
+      entry?.["type"] === "notice" && detail?.["kind"] === "goal" && detail["event"] === "continued"
+    );
+  });
+  const notice = notices[0];
+  return notices.length === 1 && asRecord(notice?.["detail"])?.["goalId"] === goalId
+    ? notice
+    : undefined;
+}
+
+export function ownsGoalTurn(state: PublicSessionState, turnId: string, expected: PublicGoal) {
+  if (
+    !sameGoal(expected, state.session.goal) ||
+    state.session.loops?.length !== 0 ||
+    state.turnQueue?.items.length !== 0 ||
+    state.turnQueue.paused
+  )
+    return false;
+  const running = state.turns?.filter((t) => t.status === "in_progress");
+  const turn = running?.[0];
+  if (
+    running?.length !== 1 ||
+    turn?.id !== turnId ||
+    turn.sessionId !== state.session.id ||
+    turn.queueItemId != null
+  )
+    return false;
+  const notice = goalTurnNotice(state, turnId, expected.goalId);
+  if (!notice) return false;
+  // Vibe first reports null, then binds the input to the hook notice or the tool call.
+  return (
+    turn.inputEntryId == null ||
+    turn.inputEntryId === notice["id"] ||
+    state.history?.some((item) => {
+      const e = asRecord(item);
+      return (
+        e?.["turnId"] === turnId &&
+        e["sessionId"] === state.session.id &&
+        e["id"] === turn.inputEntryId &&
+        (e["type"] === "effect" ||
+          (e["type"] === "notice" && asRecord(e["detail"])?.["kind"] === "hook_run_started"))
+      );
+    }) === true
+  );
+}
+
+export function matchesGoalCallback(
+  state: PublicSessionState,
+  delivered: Record<string, unknown>,
+  turnId: string,
+) {
+  const detail = asRecord(delivered["detail"]);
+  const effectId = delivered["relatedEntryId"];
+  if (typeof effectId !== "string" || detail?.["relatedEntryId"] !== effectId) return false;
+  const matches = (value: unknown) => {
+    const cb = asRecord(value);
+    return (
+      cb?.["type"] === "callback" &&
+      cb["sessionId"] === state.session.id &&
+      cb["turnId"] === turnId &&
+      cb["callbackId"] === delivered["callbackId"] &&
+      cb["relatedEntryId"] === effectId &&
+      asRecord(cb["state"])?.["status"] === "open" &&
+      NodeUtil.isDeepStrictEqual(cb["detail"], detail)
+    );
+  };
+  const history = (state.history ?? []).map(asRecord);
+  const effects = history.filter((e) => e?.["id"] === effectId);
+  const effect = effects[0];
+  if (
+    state.activeCallbacks?.length !== 1 ||
+    !matches(state.activeCallbacks[0]) ||
+    history.filter(matches).length !== 1 ||
+    history.some(
+      (e) =>
+        e?.["type"] === "callback" && asRecord(e["state"])?.["status"] === "open" && !matches(e),
+    ) ||
+    effects.length !== 1 ||
+    effect?.["type"] !== "effect" ||
+    effect["sessionId"] !== state.session.id ||
+    effect["turnId"] !== turnId ||
+    asRecord(effect["state"])?.["status"] !== "running"
+  )
+    return false;
+  return detail["kind"] === "approval"
+    ? NodeUtil.isDeepStrictEqual(detail["effect"], effect["detail"])
+    : detail["kind"] === "user_input" &&
+        NodeUtil.isDeepStrictEqual(
+          asRecord(detail["request"])?.["questions"],
+          asRecord(asRecord(effect["detail"])?.["input"])?.["questions"],
+        );
+}

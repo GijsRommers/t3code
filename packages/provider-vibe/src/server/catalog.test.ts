@@ -8,6 +8,15 @@ import { VibeAppServerRequestError } from "@t3tools/vibe-app-server/errors";
 
 import { readVibeWorkspaceSlashCommands, vibeSlashCommandsFromSkills } from "./catalog.ts";
 
+const builtins = [
+  COMPACT_SLASH_COMMAND,
+  {
+    name: "goal",
+    description: "Set a goal for Vibe to work toward",
+    input: { hint: "Objective, or pause, resume, clear" },
+  },
+];
+
 const skill = (input: Partial<SkillSummary> & { name: string }): SkillSummary => input;
 
 describe("vibeSlashCommandsFromSkills", () => {
@@ -24,7 +33,7 @@ describe("vibeSlashCommandsFromSkills", () => {
       skill({ name: "empty-description", description: "" }),
     ]);
     expect(commands).toEqual([
-      COMPACT_SLASH_COMMAND,
+      ...builtins,
       { name: "demo-skill", description: "A demo skill" },
       { name: "vibe:worktree", description: "Worktree help" },
       { name: "no-description" },
@@ -40,12 +49,12 @@ describe("vibeSlashCommandsFromSkills", () => {
       skill({ name: "demo", description: "first" }),
       skill({ name: "Demo", description: "second" }),
     ]);
-    expect(commands).toEqual([COMPACT_SLASH_COMMAND, { name: "demo", description: "first" }]);
+    expect(commands).toEqual([...builtins, { name: "demo", description: "first" }]);
   });
 
   it("treats absent enabled and userInvocable as the protocol defaults", () => {
     expect(vibeSlashCommandsFromSkills([skill({ name: "demo" })])).toEqual([
-      COMPACT_SLASH_COMMAND,
+      ...builtins,
       { name: "demo" },
     ]);
   });
@@ -61,26 +70,20 @@ describe("vibeSlashCommandsFromSkills", () => {
     ["side", "the composer opens a side chat for /side"],
     ["btw", "the composer opens a side chat for /btw"],
   ])("reserves %s: %s", (name) => {
-    expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([COMPACT_SLASH_COMMAND]);
+    expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual(builtins);
   });
 
   it.each(["vibe:loop", "vibe:compact", "plugin:side"])(
     "keeps the namespaced variant %s, which collides with no interception",
     (name) => {
-      expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
-        COMPACT_SLASH_COMMAND,
-        { name },
-      ]);
+      expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([...builtins, { name }]);
     },
   );
 
   it.each(["clearly", "loop-de-loop", "goals"])(
     "does not over-reserve the near-miss %s",
     (name) => {
-      expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
-        COMPACT_SLASH_COMMAND,
-        { name },
-      ]);
+      expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([...builtins, { name }]);
     },
   );
 });
@@ -99,7 +102,7 @@ describe("readVibeWorkspaceSlashCommands", () => {
         "/workspace",
       );
       expect(seen).toEqual([{ cwd: "/workspace", trustWorkspace: false }]);
-      expect(commands).toEqual([COMPACT_SLASH_COMMAND, { name: "demo", description: "A demo" }]);
+      expect(commands).toEqual([...builtins, { name: "demo", description: "A demo" }]);
     }),
   );
 

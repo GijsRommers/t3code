@@ -13,7 +13,6 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { createModelCapabilities } from "@t3tools/shared/model";
 
 import {
-  COMPACT_SLASH_COMMAND,
   buildSelectOptionDescriptor,
   buildServerProvider,
   isCommandMissingCause,
@@ -27,6 +26,7 @@ import {
   VIBE_DEFAULT_BINARY,
   withVibeAppServerClient,
 } from "./appServerSupport.ts";
+import { VIBE_BUILTIN_COMMANDS } from "./catalog.ts";
 import { accountViewToUsageLimits } from "./usageLimits.ts";
 
 const VIBE_PRESENTATION = {
@@ -154,7 +154,7 @@ export const buildInitialVibeProviderSnapshot = Effect.fn(
     enabled: settings.enabled,
     checkedAt,
     models,
-    slashCommands: [COMPACT_SLASH_COMMAND],
+    slashCommands: VIBE_BUILTIN_COMMANDS,
     probe: {
       installed: false,
       version: null,
@@ -371,7 +371,7 @@ export const checkVibeProviderStatus = Effect.fn("VibeStatus.checkVibeProviderSt
     enabled: true,
     checkedAt,
     models,
-    slashCommands: [COMPACT_SLASH_COMMAND],
+    slashCommands: VIBE_BUILTIN_COMMANDS,
     probe: {
       installed: probe.installed,
       version: probe.version,

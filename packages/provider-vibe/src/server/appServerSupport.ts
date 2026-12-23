@@ -474,13 +474,13 @@ export const spawnVibeAppServer = Effect.fn("VibeAppServerSupport.spawnVibeAppSe
     );
   const client = yield* VibeAppServer.makeChildProcessClient(child);
   yield* Effect.addFinalizer(() => child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore));
-  const { serverInfo } = yield* client.initialize({
+  const initialized = yield* client.initialize({
     clientName: input.clientName,
     clientVersion: "0.0.0",
     capabilities: input.capabilities,
   });
   yield* client.initialized();
-  return { client, serverInfo };
+  return { client, ...initialized };
 });
 
 /** Runs `use` against a non-interactive `vibe-app-server` client. */

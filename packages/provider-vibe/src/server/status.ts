@@ -171,14 +171,14 @@ const readVibeAllowanceFingerprint = Effect.fn("VibeStatus.readAllowanceFingerpr
   client: VibeAppServerClient,
   sessionId: string,
 ) {
-  // Identity/read fetches over the network on a cold start like account/read; a cap tighter than
-  // the enclosing read budgets published limits without a fingerprint and split one account into
-  // separate usage rows per environment.
-  const result = yield* client.identityRead(sessionId).pipe(
+  // Identity/read fetches over the network on a cold start like account/read. Legacy identity
+  // errors still degrade to no fingerprint, but a timeout fails the whole account sample so the
+  // enclosing read budgets drop it and keep the last known status instead of publishing fresh
+  // limits without a fingerprint, which split one account into rows per environment.
+  const identity = yield* client.identityRead(sessionId).pipe(
     Effect.orElseSucceed(() => null),
-    Effect.timeoutOption("10 seconds"),
+    Effect.timeout("10 seconds"),
   );
-  const identity = Option.getOrNull(result);
   const accountId = identity?.id.trim();
   if (!accountId) return undefined;
   const hash = yield* Digest.Digest;

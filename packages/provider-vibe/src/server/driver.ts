@@ -256,7 +256,8 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       },
       orchestrationAdapter,
       textGeneration,
-      voiceTranscription: makeVibeVoiceTranscription({
+      voiceTranscription: yield* makeVibeVoiceTranscription({
+        cwd,
         settings: effectiveConfig,
         environment: processEnv,
         spawner,

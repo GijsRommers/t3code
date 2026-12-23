@@ -107,6 +107,7 @@ import {
   useVoiceTranscriptionDestination,
 } from "../../speech/useEnvironmentSpeechInput";
 import { ComposerSpeechControls } from "../chat/ComposerSpeechButton";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { SpeechProviderIcon as CloudSpeechLogo } from "./SpeechProviderIcon";
 import { TraitsPicker } from "../chat/TraitsPicker";
@@ -1668,6 +1669,14 @@ export function VoiceSettingsPanel() {
                         <LaptopIcon aria-hidden className="size-4" />
                       ) : destination.cloudProvider ? (
                         <CloudSpeechLogo provider={destination.cloudProvider} />
+                      ) : chosenNativeProvider ? (
+                        <ProviderInstanceIcon
+                          driverKind={chosenNativeProvider.driver}
+                          displayName={
+                            chosenNativeProvider.displayName ?? chosenNativeProvider.driver
+                          }
+                          iconClassName="size-4"
+                        />
                       ) : destination.providerInstanceId ? (
                         <AudioLinesIcon aria-hidden className="size-4" />
                       ) : destination.environmentId ||
@@ -1744,7 +1753,11 @@ export function VoiceSettingsPanel() {
                           aria-label={gt`${{ provider: provider.displayName ?? "Provider" }} via ${{ environment: environment.label }}`}
                         >
                           <span className="flex items-center gap-2">
-                            <AudioLinesIcon aria-hidden className="size-4" />
+                            <ProviderInstanceIcon
+                              driverKind={provider.driver}
+                              displayName={provider.displayName ?? provider.driver}
+                              iconClassName="size-4"
+                            />
                             {provider.displayName ?? <T>Provider</T>}
                           </span>
                         </SelectItem>

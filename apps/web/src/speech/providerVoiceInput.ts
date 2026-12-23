@@ -41,13 +41,16 @@ export function createProviderVoiceInputPlatform(input: {
   let active:
     | {
         readonly stream: ReturnType<typeof openProviderSpeechStream>;
+        final?: Promise<string>;
         readonly signal: AbortSignal;
       }
     | undefined;
   const finish = (current: ReturnType<typeof openProviderSpeechStream>, signal: AbortSignal) =>
     (async () => {
       try {
-        const text = await current.finish();
+        const text = await (active?.stream === current && active.final
+          ? active.final
+          : current.finish());
         throwIfVoiceTranscriptionAborted(signal);
         return text;
       } catch (cause) {
@@ -62,7 +65,12 @@ export function createProviderVoiceInputPlatform(input: {
       uri: null,
       prepareToRecordAsync: async (signal?: AbortSignal) => signal?.throwIfAborted(),
       record: () => undefined,
-      stop: async () => undefined,
+      stop: async () => {
+        // Start draining Vibe before the controller releases the audio session.
+        if (!active || active.signal.aborted) return;
+        active.final ??= active.stream.finish();
+        void active.final.catch(() => undefined);
+      },
     },
     cancelRecording: () => {
       // The controller releases its audio session once before final transcription. Only an

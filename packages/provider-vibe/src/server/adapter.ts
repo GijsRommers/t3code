@@ -388,7 +388,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         capabilities: {
           callbackKinds: ["approval", "user_input"],
           ...(interactive
-            ? { clientHooks: ["hooks/invoke"], clientHookDefinitions: goalHooks }
+            ? { todoPlan: true, clientHooks: ["hooks/invoke"], clientHookDefinitions: goalHooks }
             : {}),
           clientTools: ["filesystem/read", "filesystem/write"],
         },
@@ -548,6 +548,23 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                   : {}),
               }
             : projected;
+        if (turnItem?.type === "todo_list" && turnItem.nodeId) {
+          yield* emit({
+            type: "plan.updated",
+            driver: VIBE_PROVIDER,
+            plan: {
+              id: turnItem.planId,
+              threadId,
+              runId: turnItem.runId,
+              nodeId: turnItem.nodeId,
+              kind: "todo_list",
+              status: turnItem.steps.every((step) => step.status === "completed")
+                ? "completed"
+                : "active",
+              steps: turnItem.steps,
+            },
+          });
+        }
         if (turnItem?.type === "compaction" && turnItem.status === "completed") {
           state.instructionsDelivered = { orchestration: false, device: false, browser: false };
         }

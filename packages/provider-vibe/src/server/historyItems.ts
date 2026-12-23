@@ -1,4 +1,6 @@
+import { PlanId } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2PlanStep,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2WebSearchResult,
@@ -68,6 +70,25 @@ export function vibeEffectSettled(entry: Record<string, unknown>): boolean {
   return (
     status !== undefined && status !== "pending" && status !== "running" && status !== "blocked"
   );
+}
+
+function todoSteps(value: unknown): OrchestrationV2PlanStep[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const steps: OrchestrationV2PlanStep[] = [];
+  const ids = new Set<string>();
+  for (const item of value as unknown[]) {
+    const todo = asRecord(item);
+    const id = nonBlank(todo?.["id"])?.trim();
+    const text = nonBlank(todo?.["content"])?.trim();
+    const status = todo?.["status"];
+    if (status === "cancelled") continue;
+    if (!id || !text || ids.has(id)) return undefined;
+    if (status !== "pending" && status !== "in_progress" && status !== "completed")
+      return undefined;
+    ids.add(id);
+    steps.push({ id, text, status: status === "in_progress" ? "running" : status });
+  }
+  return steps;
 }
 
 function effectOutput(state: Record<string, unknown> | undefined): string | undefined {
@@ -141,6 +162,18 @@ export function vibeHistoryTurnItem(
   const common = { ...base, status, title };
 
   switch (nonBlank(detail?.["kind"])) {
+    case "todo": {
+      // A write replaces the list. Only a successful result confirms what Vibe stored.
+      if (state?.["status"] !== "completed" || !base.providerTurnId || !base.nodeId) break;
+      const steps = todoSteps(outputRecord?.["todos"]);
+      if (!steps) break;
+      return {
+        ...common,
+        type: "todo_list",
+        planId: PlanId.make(`vibe-todo-${base.providerTurnId}`),
+        steps,
+      };
+    }
     case "shell": {
       const output = effectOutput(state);
       const exitCode = outputRecord?.["exitCode"];

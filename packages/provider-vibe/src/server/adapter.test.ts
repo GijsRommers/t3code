@@ -2169,6 +2169,85 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("projects confirmed Vibe todo replacements from history entries and live patches", () =>
+    Effect.gen(function* () {
+      const { providerThread } = yield* openFakeVibe();
+      const entry = {
+        type: "effect",
+        turnId: "native-turn",
+        detail: { kind: "todo", input: { action: "write" } },
+      };
+      const todo = { id: "a", content: "Check changes", status: "in_progress" };
+      const snapshot = sessionReply({
+        eventId: 10,
+        turns: [nativeTurn("native-turn", "in_progress")],
+        history: [
+          {
+            ...entry,
+            id: "first",
+            state: {
+              status: "completed",
+              output: {
+                todos: [
+                  todo,
+                  { id: "b", content: "Publish", status: "cancelled" },
+                  { id: "c", content: "Report", status: "pending" },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      const { runtime, notify, takeEvent } = yield* openFakeVibe(
+        (method) =>
+          method === "session/resume" || method === "session/read" ? snapshot : undefined,
+        providerThread,
+      );
+      yield* runtime.resumeThread({
+        providerThread,
+        providerThreadTurns: [checkpointTurn(providerThread, "native-turn", 1)],
+      });
+      const { plan } = yield* takeEvent("plan.updated");
+      const steps = [
+        { id: "a", text: "Check changes", status: "running" },
+        { id: "c", text: "Report", status: "pending" },
+      ];
+      expect(plan).toMatchObject({ kind: "todo_list", status: "active", steps });
+      expect((yield* takeEvent("turn_item.updated")).turnItem).toMatchObject({
+        type: "todo_list",
+        planId: plan.id,
+        steps,
+      });
+      yield* notify("history/entryAdded", {
+        entry: { ...entry, id: "second", state: { status: "running" } },
+      });
+      const running = (yield* takeEvent("turn_item.updated")).turnItem;
+      yield* notify("history/entryUpdated", {
+        entryId: "second",
+        patch: [
+          {
+            op: "replace",
+            path: "/state",
+            value: {
+              status: "completed",
+              output: { todos: [{ ...todo, status: "completed" }] },
+            },
+          },
+        ],
+      });
+      expect((yield* takeEvent("plan.updated")).plan).toMatchObject({
+        id: plan.id,
+        status: "completed",
+        steps: [{ id: "a", status: "completed" }],
+      });
+      expect((yield* takeEvent("turn_item.updated")).turnItem).toMatchObject({
+        id: running.id,
+        type: "todo_list",
+        planId: plan.id,
+      });
+    }),
+  );
+
   it.effect.each(["completed", "interrupted"] as const)(
     "settles open entries and preserves the start time when a turn is %s",
     (status) =>

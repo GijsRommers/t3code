@@ -119,6 +119,25 @@ const fakeServer = (
             id: message.id,
             result: { text: "Run the tests" },
           });
+        case "skills/list":
+          return yield* serverLine(input, {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              skills: [
+                {
+                  name: "demo-skill",
+                  description: "A demo skill",
+                  prompt: "# Demo\n\nDo the demo thing.",
+                  userInvocable: true,
+                  enabled: true,
+                  scope: "project",
+                  path: null,
+                },
+                { name: "agent-only", description: "", userInvocable: false },
+              ],
+            },
+          });
         case "session/compact":
           return yield* serverLine(input, {
             jsonrpc: "2.0",
@@ -258,6 +277,15 @@ describe("VibeAppServerClient over in-memory stdio", () => {
         expect((yield* client.sessionList()).items[0]?.tokenUsage?.cachedInputTokens).toBe(90);
         expect(yield* client.sessionSuggestPrompt({ sessionId: "s1" })).toEqual({
           text: "Run the tests",
+        });
+        // Undeclared wire fields (prompt, scope, path) are stripped; absent defaults stay absent.
+        expect(yield* client.skillsList({ cwd: "/workspace", trustWorkspace: false })).toEqual([
+          { name: "demo-skill", description: "A demo skill", userInvocable: true, enabled: true },
+          { name: "agent-only", description: "", userInvocable: false },
+        ]);
+        expect(seenRequests.find((request) => request.method === "skills/list")?.params).toEqual({
+          cwd: "/workspace",
+          trustWorkspace: false,
         });
         expect(
           yield* client.sessionCompact({ sessionId: "s1", extraInstructions: "Keep decisions" }),

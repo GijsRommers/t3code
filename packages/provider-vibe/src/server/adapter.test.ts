@@ -97,6 +97,55 @@ const assistantMessage = (id: string, turnId: string, text: string, generationSt
 
 const nativeTurn = (id: string, status: string) => ({ id, sessionId: "native-session", status });
 
+const goalFixture = (status = "active", revision = 1) => ({
+  goalId: "goal-1",
+  revision,
+  objectiveRevision: 1,
+  objective: "Fix the layout",
+  status,
+  statusReason: null,
+  tokenBudget: null,
+  tokensUsed: 0,
+  timeUsedSeconds: 0,
+  createdAt: 1,
+  updatedAt: revision,
+  cost: null,
+  costBudgetUsd: null,
+  reachedBudget: null,
+});
+
+const goalSessionReply = (goal: unknown = null) => ({
+  result: {
+    state: {
+      session: {
+        id: "native-session",
+        capabilities: { supportsGoals: true, supportsScheduledLoops: true },
+        goal,
+        loops: [],
+      },
+    },
+  },
+});
+
+const withGoalFake =
+  (
+    current: { goal: unknown },
+    reply?: (method: string, params: Record<string, unknown>) => FakeReply | undefined,
+  ) =>
+  (method: string, params: Record<string, unknown>): FakeReply | undefined => {
+    const custom = reply?.(method, params);
+    if (custom !== undefined) return custom;
+    if (method === "session/start" || method === "session/resume") {
+      return goalSessionReply(current.goal);
+    }
+    if (method === "goal/get") return { result: { goal: current.goal } };
+    if (method === "subscriptions/list") {
+      return { result: { available: false, subscriptions: [] } };
+    }
+    if (method === "session/context/inject") return { result: { entries: [] } };
+    return undefined;
+  };
+
 const sessionReply = (
   state: Record<string, unknown> = {},
   notifications: ReadonlyArray<FakeMessage> = [],
@@ -319,6 +368,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
   const turnInput = (
     ordinal: number,
     attachments: ProviderAdapter.ProviderAdapterTurnInput["message"]["attachments"] = [],
+    text = "Fix this layout",
   ): ProviderAdapter.ProviderAdapterTurnInput => ({
     threadId,
     providerThread,
@@ -332,7 +382,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     rootNodeId: NodeId.make(`root-${ordinal}`),
     message: {
       messageId: MessageId.make(`message-${ordinal}`),
-      text: "Fix this layout",
+      text,
       attachments,
       createdBy: "user",
       creationSource: "web",
@@ -395,6 +445,315 @@ const rollbackToFirstTurn = (
 const describeVibe = it.layer(layerTest, { buildPerTest: true });
 
 describeVibe("Vibe adapter against an in-memory app-server", (it) => {
+  it.effect("keeps native goal continuations in one owned run", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: null };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method, params) => {
+          if (method !== "goal/set") return undefined;
+          const paused = params["status"] === "paused";
+          current.goal = goalFixture(paused ? "paused" : "active", paused ? 2 : 1);
+          return {
+            result: { goal: current.goal },
+            ...(paused
+              ? {}
+              : {
+                  notifications: [
+                    notification("turn/started", {
+                      turn: { id: "turn-1", status: "in_progress" },
+                    }),
+                  ],
+                }),
+          };
+        }),
+      );
+      const input = vibe.turnInput(1, [], "/goal Fix the layout");
+      yield* vibe.runtime.startTurn(input);
+      const first = yield* vibe.takeEvent("provider_turn.updated");
+      expect(first.providerTurn).toMatchObject({
+        status: "running",
+        ordinal: 1,
+        runAttemptId: input.attemptId,
+      });
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+
+      yield* vibe.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      yield* vibe.notify("turn/started", { turn: { id: "turn-2", status: "in_progress" } });
+      const previous = yield* vibe.takeEvent("provider_turn.updated");
+      const second = yield* vibe.takeEvent("provider_turn.updated");
+      expect(previous.providerTurn).toMatchObject({ status: "completed", ordinal: 1 });
+      expect(second.providerTurn).toMatchObject({
+        status: "running",
+        ordinal: 2,
+        runAttemptId: input.attemptId,
+      });
+
+      yield* vibe.notify("turn/completed", { turn: { id: "turn-2", status: "completed" } });
+      yield* vibe.notify("session/updated", {
+        patch: [{ op: "replace", path: "/goal", value: null }],
+      });
+      const finalTurn = yield* vibe.takeEvent("provider_turn.updated");
+      const terminal = yield* vibe.takeEvent("turn.terminal");
+      expect(finalTurn.providerTurn).toMatchObject({ status: "completed", ordinal: 2 });
+      expect(terminal).toMatchObject({
+        status: "completed",
+        providerTurnId: second.providerTurn.id,
+      });
+    }),
+  );
+
+  it.effect("owns a goal turn that arrives only as a terminal notification", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: null };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method) => {
+          if (method !== "goal/set") return undefined;
+          current.goal = goalFixture();
+          return {
+            result: { goal: current.goal },
+            notifications: [
+              notification("turn/completed", {
+                turn: { id: "turn-fast", status: "completed" },
+              }),
+            ],
+          };
+        }),
+      );
+      yield* vibe.runtime.startTurn(vibe.turnInput(1, [], "/goal Fix the layout"));
+      const running = yield* vibe.takeEvent("provider_turn.updated");
+      expect(running.providerTurn).toMatchObject({ status: "running", ordinal: 1 });
+
+      yield* vibe.notify("session/updated", {
+        patch: [{ op: "replace", path: "/goal", value: null }],
+      });
+      const completed = yield* vibe.takeEvent("provider_turn.updated");
+      const terminal = yield* vibe.takeEvent("turn.terminal");
+      expect(completed.providerTurn).toMatchObject({ status: "completed", ordinal: 1 });
+      expect(terminal).toMatchObject({
+        status: "completed",
+        providerTurnId: running.providerTurn.id,
+      });
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+    }),
+  );
+
+  it.effect("stops a held goal without interrupting a completed native turn", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: null };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method, params) => {
+          if (method !== "goal/set") return undefined;
+          const paused = params["status"] === "paused";
+          current.goal = goalFixture(paused ? "paused" : "active", paused ? 2 : 1);
+          return {
+            result: { goal: current.goal },
+            ...(paused
+              ? {}
+              : {
+                  notifications: [
+                    notification("turn/started", {
+                      turn: { id: "turn-1", status: "in_progress" },
+                    }),
+                  ],
+                }),
+          };
+        }),
+      );
+      const input = vibe.turnInput(1, [], "/goal Fix the layout");
+      yield* vibe.runtime.startTurn(input);
+      const running = yield* vibe.takeEvent("provider_turn.updated");
+      yield* vibe.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      yield* vibe.takeEvent(
+        "provider_thread.updated",
+        (event) => event.pendingBackgroundWork === true,
+      );
+      const declined = yield* Effect.flip(
+        vibe.runtime.steerTurn({
+          threadId: input.threadId,
+          runId: input.runId,
+          providerThread: vibe.providerThread,
+          providerTurnId: running.providerTurn.id,
+          message: input.message,
+        }),
+      );
+      expect(declined).toMatchObject({ _tag: "ProviderAdapterSteerDeclinedError" });
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/steer")).toBe(false);
+
+      yield* vibe.runtime.interruptTurn({
+        providerThread: vibe.providerThread,
+        providerTurnId: running.providerTurn.id,
+        providerTurn: running.providerTurn,
+      });
+      const stopped = yield* vibe.takeEvent("provider_turn.updated");
+      const terminal = yield* vibe.takeEvent("turn.terminal");
+      expect(stopped.providerTurn.status).toBe("interrupted");
+      expect(terminal).toMatchObject({
+        status: "interrupted",
+        providerTurnId: running.providerTurn.id,
+      });
+      const pause = vibe.seenRequests.find(
+        ({ method, params }) => method === "goal/set" && params["status"] === "paused",
+      );
+      expect(pause?.params).toMatchObject({ expectedGoalId: "goal-1", status: "paused" });
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/interrupt")).toBe(false);
+    }),
+  );
+
+  it.effect("interrupts an unowned turn instead of attributing it to a goal", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: null };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method, params) => {
+          if (method !== "goal/set") return undefined;
+          const paused = params["status"] === "paused";
+          current.goal = goalFixture(paused ? "paused" : "active", paused ? 2 : 1);
+          return {
+            result: { goal: current.goal },
+            ...(paused
+              ? {}
+              : {
+                  notifications: [
+                    notification("turn/started", {
+                      turn: { id: "turn-1", status: "in_progress" },
+                    }),
+                  ],
+                }),
+          };
+        }),
+      );
+      yield* vibe.runtime.startTurn(vibe.turnInput(1, [], "/goal Fix the layout"));
+      yield* vibe.takeEvent("provider_turn.updated");
+      yield* vibe.notify("turn/started", {
+        turn: { id: "rogue-turn", status: "in_progress", inputEntryId: "another-user-entry" },
+      });
+      expect(yield* vibe.takeRequest("turn/interrupt")).toMatchObject({
+        sessionId: "native-session",
+        expectedTurnId: "rogue-turn",
+      });
+      yield* vibe.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      const completed = yield* vibe.takeEvent("provider_turn.updated");
+      expect(completed.providerTurn.nativeTurnRef).toMatchObject({ nativeId: "turn-1" });
+    }),
+  );
+
+  it.effect("answers goal show and clear with synthetic control turns", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: goalFixture("paused") };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method) => {
+          if (method !== "goal/clear") return undefined;
+          current.goal = null;
+          return { result: { cleared: true } };
+        }),
+      );
+      yield* vibe.runtime.startTurn(vibe.turnInput(1, [], "/goal"));
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({ status: "completed" });
+
+      yield* vibe.runtime.startTurn(vibe.turnInput(2, [], "/goal clear"));
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({ status: "completed" });
+      expect(yield* vibe.takeRequest("goal/clear")).toMatchObject({
+        sessionId: "native-session",
+        expectedGoalId: "goal-1",
+      });
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+    }),
+  );
+
+  it.effect("refuses goal activation when subscriptions are enabled", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: null };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method) => {
+          if (method !== "subscriptions/list") return undefined;
+          return {
+            result: {
+              available: true,
+              subscriptions: [{ externalKey: "subscription", enabled: true, state: "active" }],
+            },
+          };
+        }),
+      );
+      const error = yield* Effect.flip(
+        vibe.runtime.startTurn(vibe.turnInput(1, [], "/goal Fix the layout")),
+      );
+      expect(error).toMatchObject({ detail: expect.stringContaining("enabled subscriptions") });
+      expect(vibe.seenRequests.some(({ method }) => method === "goal/set")).toBe(false);
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+    }),
+  );
+
+  it.effect("resumes a restored goal for its matching restart owner", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: goalFixture("paused", 4) };
+      const vibe = yield* openFakeVibe(
+        withGoalFake(current, (method) => {
+          if (method !== "goal/set") return undefined;
+          current.goal = goalFixture("active", 5);
+          return {
+            result: { goal: current.goal },
+            notifications: [
+              notification("turn/started", {
+                turn: { id: "turn-restart", status: "in_progress" },
+              }),
+            ],
+          };
+        }),
+      );
+      const input = {
+        ...vibe.turnInput(2, [], "/goal Fix the layout"),
+        restartContinuationOfRunId: RunId.make("run-before-restart"),
+      };
+      yield* vibe.runtime.resumeThread({
+        providerThread: vibe.providerThread,
+        providerThreadTurns: [],
+        threadId: vibe.threadId,
+        modelSelection: vibe.modelSelection,
+        runtimePolicy: vibe.runtimePolicy,
+        restartContinuationRunId: input.runId,
+      });
+      yield* vibe.runtime.startTurn(input);
+      const running = yield* vibe.takeEvent("provider_turn.updated");
+      expect(running.providerTurn).toMatchObject({
+        status: "running",
+        runAttemptId: input.attemptId,
+        nativeTurnRef: { nativeId: "turn-restart" },
+      });
+      const resume = vibe.seenRequests.find(
+        ({ method, params }) => method === "goal/set" && params["status"] === "active",
+      );
+      expect(resume?.params).toMatchObject({
+        expectedGoalId: "goal-1",
+        expectedRevision: 4,
+        status: "active",
+      });
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+    }),
+  );
+
+  it.effect("refuses a restored goal command from a different restart run", () =>
+    Effect.gen(function* () {
+      const current: { goal: unknown } = { goal: goalFixture("paused", 4) };
+      const vibe = yield* openFakeVibe(withGoalFake(current));
+      const input = {
+        ...vibe.turnInput(3, [], "/goal Fix the layout"),
+        runId: RunId.make("run-other"),
+        restartContinuationOfRunId: RunId.make("run-before-restart"),
+      };
+      yield* vibe.runtime.resumeThread({
+        providerThread: vibe.providerThread,
+        providerThreadTurns: [],
+        threadId: vibe.threadId,
+        modelSelection: vibe.modelSelection,
+        runtimePolicy: vibe.runtimePolicy,
+        restartContinuationRunId: RunId.make("run-owner"),
+      });
+      const error = yield* Effect.flip(vibe.runtime.startTurn(input));
+      expect(error).toMatchObject({ detail: expect.stringContaining("does not own") });
+      expect(vibe.seenRequests.some(({ method }) => method === "goal/set")).toBe(false);
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+    }),
+  );
+
   it.effect("offers a Vibe prompt suggestion after a completed human turn", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe(

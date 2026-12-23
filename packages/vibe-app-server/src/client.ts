@@ -22,6 +22,36 @@ const TokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(Schema.Number),
 });
 
+export const PublicGoal = Schema.Struct({
+  goalId: Schema.String,
+  revision: Schema.Number,
+  objectiveRevision: Schema.Number,
+  objective: Schema.String,
+  status: Schema.Literals([
+    "active",
+    "paused",
+    "blocked",
+    "complete",
+    "budget_limited",
+    "usage_limited",
+  ]),
+  statusReason: Schema.optional(Schema.NullOr(Schema.String)),
+  tokenBudget: Schema.optional(Schema.NullOr(Schema.Number)),
+  tokensUsed: Schema.Number,
+  timeUsedSeconds: Schema.Number,
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+  cost: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  costBudgetUsd: Schema.optional(Schema.NullOr(Schema.Number)),
+  reachedBudget: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type PublicGoal = typeof PublicGoal.Type;
+
+const SessionCapabilities = Schema.Struct({
+  supportsGoals: Schema.optional(Schema.Boolean),
+  supportsScheduledLoops: Schema.optional(Schema.Boolean),
+});
+
 const PublicSession = Schema.Struct({
   id: Schema.String,
   rootSessionId: Schema.optional(Schema.NullOr(Schema.String)),
@@ -33,12 +63,16 @@ const PublicSession = Schema.Struct({
   cwd: Schema.optional(Schema.NullOr(Schema.String)),
   model: Schema.optional(Schema.NullOr(Schema.String)),
   tokenUsage: Schema.optional(Schema.NullOr(TokenUsage)),
+  goal: Schema.optional(Schema.NullOr(PublicGoal)),
+  capabilities: Schema.optional(Schema.NullOr(SessionCapabilities)),
+  loops: Schema.optional(Schema.Array(Schema.Unknown)),
 });
 
 export const PublicTurn = Schema.Struct({
   id: Schema.String,
   sessionId: Schema.String,
   status: Schema.String,
+  inputEntryId: Schema.optional(Schema.NullOr(Schema.String)),
   startedAt: Schema.optional(Schema.Number),
   completedAt: Schema.optional(Schema.NullOr(Schema.Number)),
   error: Schema.optional(Schema.NullOr(Schema.Unknown)),
@@ -129,6 +163,24 @@ const SessionCompactResult = Schema.Struct({
   summary: Schema.String,
   state: PublicSessionState,
   sessionLog: Schema.optional(Schema.Unknown),
+});
+
+const GoalGetResult = Schema.Struct({
+  goal: Schema.optional(Schema.NullOr(PublicGoal)),
+});
+const GoalSetResult = Schema.Struct({ goal: PublicGoal });
+const GoalClearResult = Schema.Struct({ cleared: Schema.Boolean });
+const ContextInjectResult = Schema.Struct({ entries: Schema.Array(Schema.Unknown) });
+const SubscriptionsListResult = Schema.Struct({
+  available: Schema.Boolean,
+  subscriptions: Schema.Array(
+    Schema.Struct({
+      externalKey: Schema.String,
+      enabled: Schema.Boolean,
+      state: Schema.Literals(["active", "paused", "ended"]),
+    }),
+  ),
+  autoFixable: Schema.optional(Schema.Array(Schema.String)),
 });
 
 type ServerRequestHandler = (
@@ -234,6 +286,31 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
         sessionId: input.sessionId,
         extraInstructions: input.extraInstructions ?? "",
       }),
+    goalGet: (input: { sessionId: string }) => typed("goal/get", GoalGetResult, input),
+    goalSet: (input: {
+      sessionId: string;
+      idempotencyKey?: string | undefined;
+      expectedGoalId?: string | undefined;
+      expectedRevision?: number | undefined;
+      replace?: boolean | undefined;
+      objective?: string | undefined;
+      status?: "active" | "paused" | undefined;
+      tokenBudget?: number | null | undefined;
+      costBudgetUsd?: number | null | undefined;
+    }) => typed("goal/set", GoalSetResult, input),
+    goalClear: (input: {
+      sessionId: string;
+      idempotencyKey?: string | undefined;
+      expectedGoalId: string;
+    }) => typed("goal/clear", GoalClearResult, input),
+    sessionContextInject: (input: {
+      sessionId: string;
+      input: ReadonlyArray<unknown>;
+      asMessage?: boolean | undefined;
+      clientUserMessageId?: string | undefined;
+    }) => typed("session/context/inject", ContextInjectResult, input),
+    subscriptionsList: (input: { sessionId: string }) =>
+      typed("subscriptions/list", SubscriptionsListResult, input),
     turnStart: (input: {
       sessionId: string;
       message: ReadonlyArray<unknown>;

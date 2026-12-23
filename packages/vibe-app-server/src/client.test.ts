@@ -38,6 +38,19 @@ const makeInMemoryStdio = Effect.fn("makeInMemoryStdio")(function* () {
 });
 
 const encoder = new TextEncoder();
+const goal = {
+  goalId: "goal-1",
+  revision: 2,
+  objectiveRevision: 1,
+  objective: "Fix the tests",
+  status: "active",
+  statusReason: null,
+  tokenBudget: null,
+  tokensUsed: 120,
+  timeUsedSeconds: 3,
+  createdAt: 1000,
+  updatedAt: 2000,
+};
 const serverLine = (input: Queue.Enqueue<Uint8Array>, payload: unknown) =>
   Queue.offer(input, encoder.encode(`${JSON.stringify(payload)}\n`));
 
@@ -110,6 +123,20 @@ const fakeServer = (
               state: { session: { id: "s1" } },
               sessionLog: {},
             },
+          });
+        case "goal/get":
+          return yield* serverLine(input, {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: { goal: null },
+          });
+        case "goal/set":
+          return yield* serverLine(input, { jsonrpc: "2.0", id: message.id, result: { goal } });
+        case "goal/clear":
+          return yield* serverLine(input, {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: { cleared: true },
           });
         default:
           yield* serverLine(input, {
@@ -249,6 +276,26 @@ describe("VibeAppServerClient over in-memory stdio", () => {
         ).toEqual({
           sessionId: "s1",
           extraInstructions: "Keep decisions",
+        });
+        expect(yield* client.goalGet({ sessionId: "s1" })).toEqual({ goal: null });
+        expect(
+          yield* client.goalSet({
+            sessionId: "s1",
+            objective: "Fix the tests",
+            status: "active",
+            replace: true,
+            tokenBudget: null,
+          }),
+        ).toEqual({ goal });
+        expect(yield* client.goalClear({ sessionId: "s1", expectedGoalId: "goal-1" })).toEqual({
+          cleared: true,
+        });
+        expect(seenRequests.find((request) => request.method === "goal/set")?.params).toEqual({
+          sessionId: "s1",
+          objective: "Fix the tests",
+          status: "active",
+          replace: true,
+          tokenBudget: null,
         });
 
         // JSON-RPC error surfaces as a typed request error with method attached.

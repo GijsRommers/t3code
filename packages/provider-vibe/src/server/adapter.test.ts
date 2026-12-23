@@ -2055,6 +2055,80 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("keeps native Vibe child updates and late results on one spawn item", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      const { providerTurn } = yield* vibe.turnStarted("parent-turn");
+      const childSession = {
+        id: "child",
+        name: "researcher",
+        status: { type: "running" },
+        model: { displayName: "Large" },
+      };
+      yield* vibe.notify("session/childSessionUpdated", { childSession });
+      yield* vibe.notify("history/entryAdded", {
+        entry: {
+          id: "spawn",
+          turnId: "parent-turn",
+          type: "effect",
+          detail: {
+            kind: "subagent",
+            toolName: "agents.spawn",
+            agentName: "researcher",
+            input: { task: "Read the docs", agent: "generic" },
+          },
+          state: { status: "completed" },
+        },
+      });
+      const { subagent } = yield* vibe.takeEvent("subagent.updated");
+      expect(subagent).toMatchObject({
+        origin: "provider_native",
+        childThreadId: null,
+        nativeTaskRef: { nativeId: "child" },
+        parentNodeId: providerTurn.nodeId,
+        title: "researcher",
+        model: "Large",
+        status: "running",
+        prompt: "Read the docs",
+        completedAt: null,
+      });
+      expect((yield* vibe.takeEvent("node.updated")).node).toMatchObject({
+        id: subagent.id,
+        countsForRun: false,
+      });
+      const { turnItem } = yield* vibe.takeEvent("turn_item.updated");
+      expect(turnItem).toMatchObject({
+        type: "subagent",
+        subagentId: subagent.id,
+        providerTurnId: providerTurn.id,
+      });
+      yield* vibe.notify("session/childSessionUpdated", { childSession });
+      yield* vibe.notify("session/childSessionUpdated", {
+        childSession: { ...childSession, status: { type: "blocked" } },
+      });
+      expect((yield* vibe.takeEvent("subagent.updated")).subagent.status).toBe("waiting");
+      yield* vibe.notify("turn/completed", { turn: { id: "parent-turn" } });
+      yield* vibe.takeEvent("turn.terminal");
+      yield* vibe.notify("history/entryAdded", {
+        entry: {
+          id: "answer",
+          type: "agent_result",
+          childSessionId: "child",
+          agentPath: "/root/researcher",
+          outcome: "completed",
+          output: "Found it",
+        },
+      });
+      expect((yield* vibe.takeEvent("turn_item.updated")).turnItem).toMatchObject({
+        id: turnItem.id,
+        subagentId: subagent.id,
+        status: "completed",
+        result: "Found it",
+        providerTurnId: providerTurn.id,
+      });
+    }),
+  );
+
   it.effect("answers a registered child session's approval through that session", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe((method) =>

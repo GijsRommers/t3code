@@ -85,6 +85,8 @@ const makeCloudSpeech = (overrides: Partial<CloudSpeech.CloudSpeech["Service"]> 
   Layer.succeed(
     CloudSpeech.CloudSpeech,
     CloudSpeech.CloudSpeech.of({
+      mistralModels: Effect.succeed({ models: [] }),
+      startMistral: () => Effect.die("unexpected Mistral stream"),
       synthesisModels: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
       stream: () => Stream.empty,
       configured: () =>

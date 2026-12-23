@@ -107,6 +107,15 @@ const readCloudSpeechKeys = (prepared: PreparedConnection, warm?: CloudSpeechPro
 
 export const getCloudSpeechKeys = (prepared: PreparedConnection) => readCloudSpeechKeys(prepared);
 
+export const getMistralSpeechModels = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "GET",
+    path: (urls) => urls.mistralModels(),
+    run: ({ client, headers }) => client.mistralModels({ headers }),
+  });
+
 export const getCloudSpeechModels = (prepared: PreparedConnection) =>
   request({
     group: "voice",

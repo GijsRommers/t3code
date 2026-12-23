@@ -387,6 +387,17 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "mistralModels",
+        Effect.fn("environment.voice.mistralModels")(function* (args) {
+          yield* guard(args.endpoint.identifier);
+          return yield* cloud.mistralModels.pipe(
+            Effect.catchTags({
+              ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
+            }),
+          );
+        }),
+      )
+      .handle(
         "cloudModels",
         Effect.fn("environment.voice.cloudModels")(function* (args) {
           yield* guard(args.endpoint.identifier);

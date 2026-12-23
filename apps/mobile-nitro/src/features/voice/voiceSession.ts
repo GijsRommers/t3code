@@ -183,15 +183,39 @@ class GlobalVoiceSession {
   private unsubscribeRawAudio: (() => void) | null = null;
   private unsubscribeDictation: (() => void) | null = null;
   private unsubscribeAppState: (() => void) | null = null;
+  private livePcm: { read: () => Promise<boolean>; pending?: Promise<boolean> } | null = null;
   private readonly recorder: VoiceRecorder & { uri: string | null } = {
     uri: null,
-    prepareToRecordAsync: async () => {
-      this.recorder.uri = await getNativeVoice().prepareRecording();
+    prepareToRecordAsync: async (signal, feedPcm) => {
+      const path = await getNativeVoice().prepareRecording(Boolean(feedPcm));
+      this.recorder.uri = path;
+      if (!feedPcm) return;
+      let offset = 0;
+      this.livePcm = {
+        read: async () => {
+          if (signal?.aborted) return false;
+          const data = await getNativeVoice().readLivePcm(path, offset);
+          if (!data || signal?.aborted) return false;
+          offset += data.byteLength;
+          feedPcm(new Uint8Array(data));
+          return true;
+        },
+      };
     },
     record: () => {
       getNativeVoice().startRecording();
     },
-    stop: () => getNativeVoice().stopRecording(),
+    stop: async () => {
+      const stream = this.livePcm;
+      this.livePcm = null;
+      await getNativeVoice().stopRecording();
+      if (stream) {
+        await stream.pending;
+        while (await stream.read()) {
+          /* drain the last samples before input_audio.end */
+        }
+      }
+    },
   };
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -415,6 +439,15 @@ class GlobalVoiceSession {
         url: this.recorder.uri,
       });
       return;
+    }
+    const stream = this.livePcm;
+    if (stream && !stream.pending) {
+      stream.pending = stream.read().finally(() => {
+        delete stream.pending;
+      });
+      void stream.pending.catch(() => {
+        if (this.livePcm === stream) void this.controller?.interruptRecording();
+      });
     }
     const nextLevel = normalizeDecibels(sample.metering);
     const levelsChanged =

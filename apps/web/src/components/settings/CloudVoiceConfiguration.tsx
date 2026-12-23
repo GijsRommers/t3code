@@ -10,6 +10,7 @@ import {
   cloudVoiceDestination,
   getCloudSpeechKeys,
   getCloudSpeechModels,
+  getMistralSpeechModels,
   setCloudSpeechKey,
 } from "@t3tools/client-runtime/voice-input";
 import {
@@ -85,14 +86,15 @@ export function useCloudRead<A, E>(
 const isApiKey = Schema.is(CloudSpeechApiKey);
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 
-/** Chooses the OpenRouter model dictation transcribes with. */
 function ModelPicker({
+  provider,
   models,
   value,
   onChange,
   disabled,
   current,
 }: {
+  provider: "mistral" | "openrouter";
   models: ReadonlyArray<CloudSpeechModel>;
   value: string;
   onChange: (next: string) => void;
@@ -107,15 +109,24 @@ function ModelPicker({
     <div className="grid gap-1">
       <CatalogCombobox
         items={models}
+        showIds={provider !== "mistral"}
         value={value}
         onChange={onChange}
         disabled={disabled}
         id="voice-cloud-model"
-        label={gt`OpenRouter model`}
+        label={
+          provider === "openrouter"
+            ? gt`OpenRouter model`
+            : gt({ context: "speech-to-text model setting" })`Model`
+        }
         placeholder={gt`Search transcription models`}
         empty={<T>No transcription model matches.</T>}
       />
-      {delisted ? (
+      {delisted && provider === "mistral" ? (
+        <p role="alert" className="text-sm text-destructive">
+          {current?.replace(/^realtime:/, "")} · {gt`Unavailable`}
+        </p>
+      ) : delisted ? (
         <p className="text-sm text-destructive" role="alert">
           <T>
             OpenRouter no longer lists <Var>{current}</Var>. Dictation stays off until you choose
@@ -123,27 +134,34 @@ function ModelPicker({
           </T>
         </p>
       ) : selected ? (
-        <p className="truncate text-xs text-muted-foreground">{selected.id}</p>
+        <p className="truncate text-xs text-muted-foreground">
+          {selected.id.replace(/^realtime:/, "")}
+        </p>
       ) : null}
     </div>
   );
 }
 
-/** The OpenRouter model dictation uses, chosen once OpenRouter is set up on the environment. */
-export function OpenRouterDictationModel({
+export function CloudDictationModel({
+  provider,
   environmentId,
   model,
 }: {
+  provider: "mistral" | "openrouter";
   environmentId: EnvironmentPresentation["environmentId"];
   model: string;
 }) {
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
   const canUse = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const [models, reload] = useCloudRead(canUse ? prepared : null, getCloudSpeechModels);
+  const [models, reload] = useCloudRead(
+    canUse ? prepared : null,
+    provider === "mistral" ? getMistralSpeechModels : getCloudSpeechModels,
+  );
   const listed = AsyncResult.isSuccess(models) ? (models.value?.models ?? null) : null;
   if (listed)
     return (
       <ModelPicker
+        provider={provider}
         models={listed}
         value={model}
         current={model}
@@ -152,7 +170,7 @@ export function OpenRouterDictationModel({
           if (next && next !== model)
             chooseAudioDestination({
               kind: "cloud",
-              provider: "openrouter",
+              provider,
               environmentId,
               model: next,
             });

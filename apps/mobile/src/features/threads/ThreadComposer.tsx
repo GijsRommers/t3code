@@ -1095,6 +1095,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             paddingVertical: surfacePaddingVertical,
           }}
         >
+          {voiceInput.state.preview ? (
+            <Text
+              className="px-4 pt-2 text-sm text-foreground-muted"
+              numberOfLines={2}
+              ellipsizeMode="head"
+            >
+              {voiceInput.state.preview}
+            </Text>
+          ) : null}
           {showsCommandMenu ? dictationError : null}
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (

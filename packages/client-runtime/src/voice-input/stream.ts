@@ -1,8 +1,11 @@
 // oxlint-disable effecttsgo/global-timers -- imperative WebSocket callbacks own and clear their response deadline.
+import type * as Socket from "effect/socket/Socket";
+import { throwIfVoiceTranscriptionAborted, type VoiceTranscriber } from "./transcription.ts";
 import { msg } from "gt-i18n";
 import { translatableError } from "../errors/translatable.ts";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   PROVIDER_DICTATION_LIMIT_MS,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   SpeechStreamEvent,
@@ -19,6 +22,7 @@ const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechStreamE
 export function openSpeechStream(input: {
   readonly url: string;
   readonly options: SpeechTranscriptionOptions;
+  readonly mistralModel?: string;
   /** PCM16 only when the environment's speech status advertises `supportsStreamPcm16`. */
   readonly audioEncoding?: SpeechAudioEncoding;
   /** False asks the environment to acknowledge audio without transcript text. */
@@ -27,10 +31,12 @@ export function openSpeechStream(input: {
   readonly canSend: () => boolean;
   readonly onText: (text: SpeechStreamText) => void;
   readonly onError: (error: Error) => void;
-  readonly createSocket?: (url: string) => WebSocket;
+  readonly createSocket?: ((url: string) => Socket.WebSocketLike) | undefined;
 }) {
-  input.signal.throwIfAborted();
-  const socket = (input.createSocket ?? ((url) => new WebSocket(url)))(input.url);
+  throwIfVoiceTranscriptionAborted(input.signal);
+  const socket: Socket.WebSocketLike = (input.createSocket ?? ((url) => new WebSocket(url)))(
+    input.url,
+  );
   let resolveFinal!: (text: string) => void;
   let rejectFinal!: (error: Error) => void;
   const final = new Promise<string>((resolve, reject) => {
@@ -47,6 +53,7 @@ export function openSpeechStream(input: {
   let finishSent = false;
   let closed = false;
   let isReady = false;
+  let transcript = "";
   let revision = -1;
   let timer: ReturnType<typeof setTimeout>;
   const cleanup = () => {
@@ -119,7 +126,13 @@ export function openSpeechStream(input: {
     if (!closed)
       socket.send(
         JSON.stringify({
-          type: "start",
+          ...(input.mistralModel
+            ? {
+                type: "mistralStart",
+                model: input.mistralModel,
+                partialText: input.partialText ?? true,
+              }
+            : { type: "start" }),
           options: input.options,
           ...(input.audioEncoding === "pcm16" ? { audioEncoding: "pcm16" } : {}),
           ...(input.partialText === false ? { partialText: false } : {}),
@@ -139,7 +152,11 @@ export function openSpeechStream(input: {
           pump();
           break;
         case "providerDelta":
-          throw translatableError(msg("Unexpected speech stream response."));
+          if (!input.mistralModel || !isReady)
+            throw translatableError(msg("Unexpected speech stream response."));
+          transcript += message.text;
+          input.onText({ committed: transcript, tentative: "" });
+          break;
         case "update":
           if (!inFlight.length || message.revision < revision)
             throw translatableError(msg("Unexpected speech stream response."));
@@ -176,12 +193,14 @@ export function openSpeechStream(input: {
   armTimeout();
   if (input.signal.aborted) abort();
   return {
-    feed: (pcm: Float32Array) => {
+    feed: (pcm: Float32Array | Uint8Array) => {
       if (closed || finishing) return;
       const bytes =
-        input.audioEncoding === "pcm16"
-          ? encodeSpeechPcm16(pcm)
-          : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength).slice();
+        pcm instanceof Uint8Array
+          ? pcm
+          : input.mistralModel || input.audioEncoding === "pcm16"
+            ? encodeSpeechPcm16(pcm)
+            : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength).slice();
       if (bytes.byteLength > 0) {
         pending.push(bytes);
         pendingBytes += bytes.byteLength;
@@ -202,6 +221,30 @@ export function openSpeechStream(input: {
       return final;
     },
     cancel: abort,
+  };
+}
+
+export function realtimeVoiceTranscriber(
+  model: string,
+  canSend: () => boolean,
+  getUrl: (signal: AbortSignal) => Promise<string>,
+  createSocket?: (url: string) => Socket.WebSocketLike,
+): VoiceTranscriber {
+  return {
+    async prepare({ signal, onPreview, onError }) {
+      const url = await getUrl(signal);
+      const stream = openSpeechStream({
+        url,
+        signal,
+        canSend,
+        createSocket,
+        mistralModel: model,
+        options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        onText: ({ committed }) => onPreview?.(committed),
+        onError: (error) => onError?.(error),
+      });
+      return { locale: "auto", feedPcm: stream.feed, streaming: stream, transcribe: stream.finish };
+    },
   };
 }
 

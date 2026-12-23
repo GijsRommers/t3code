@@ -4,7 +4,7 @@ import {
 } from "@t3tools/contracts/speech";
 import { expect, it, vi } from "vite-plus/test";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { openProviderSpeechStream, openSpeechStream } from "./stream.ts";
+import { openProviderSpeechStream, openSpeechStream, realtimeVoiceTranscriber } from "./stream.ts";
 
 class TestSocket extends EventTarget {
   sent: (string | Uint8Array)[] = [];
@@ -53,6 +53,36 @@ function connect(
   socket.receive({ type: "ready" });
   return { socket, abort, onText, onError, stream };
 }
+
+it("keeps Mistral transcript deltas independent of PCM acknowledgements", async () => {
+  const socket = new TestSocket();
+  const signal = new AbortController().signal;
+  const onPreview = vi.fn();
+  const transcriber = realtimeVoiceTranscriber(
+    "live-model",
+    () => true,
+    async () => "wss://environment.test/ws/voice",
+    () => socket as unknown as WebSocket,
+  );
+  const prepared = await transcriber.prepare({ signal, onPreview });
+  prepared.feedPcm!(Uint8Array.of(1, 2, 3, 4));
+  socket.dispatchEvent(new Event("open"));
+  expect(JSON.parse(socket.sent.shift() as string)).toMatchObject({
+    type: "mistralStart",
+    model: "live-model",
+    partialText: true,
+  });
+  socket.receive({ type: "ready" });
+  expect(socket.sent.shift()).toEqual(Uint8Array.of(1, 2, 3, 4));
+  socket.receive({ type: "providerDelta", text: "hello" });
+  socket.receive({ type: "update", revision: 1, text: null });
+  socket.receive({ type: "providerDelta", text: " world" });
+  expect(onPreview.mock.calls).toEqual([["hello"], ["hello world"]]);
+  const final = prepared.streaming!.finish({ signal });
+  expect(socket.sent.shift()).toBe('{"type":"finish"}');
+  socket.receive({ type: "finished", text: "Hello world." });
+  await expect(final).resolves.toBe("Hello world.");
+});
 
 async function connectProvider() {
   const socket = new TestSocket();

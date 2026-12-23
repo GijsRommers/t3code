@@ -15,6 +15,7 @@ import {
   SILENT_LEVEL_HISTORY,
   useRetainedVoiceInputSession,
   useVoiceInputSessionSnapshot,
+  useVoiceInputSessionActivity,
 } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -255,6 +256,22 @@ function ComposerSpeechDownload(props: {
         <span className="min-w-0 truncate text-sm text-muted-foreground">{status}</span>
       </div>
     </VoiceInputPill>
+  );
+}
+
+export function ComposerDictationPreview({ ownerKey }: { ownerKey: string }) {
+  const destination = useVoiceTranscriptionDestination();
+  const { session } = useRetainedVoiceInputSession(destination);
+  const preview = useVoiceInputSessionActivity(
+    session,
+    ownerKey,
+    (activity) => activity.preview?.committed,
+  );
+  if (!preview) return null;
+  return (
+    <p className="mb-1 flex justify-end overflow-hidden text-sm text-muted-foreground" dir="auto">
+      <span className="min-w-full shrink-0 whitespace-nowrap">{preview.slice(-256)}</span>
+    </p>
   );
 }
 

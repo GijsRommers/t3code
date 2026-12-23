@@ -36,7 +36,9 @@ export declare class T3Voice extends HybridObject {
   setKeepAwake(enabled: boolean): void;
 
   /** Prepares a new recording file; resolves its path. */
-  prepareRecording(): Promise<string>;
+  prepareRecording(streamPcm: boolean): Promise<string>;
+  /** Reads the next available mono PCM16 samples from a live recording. */
+  readLivePcm(path: string, offset: number): Promise<ArrayBuffer | undefined>;
   /** Starts capturing into the prepared file until `stopRecording`. */
   startRecording(): void;
   stopRecording(): Promise<void>;

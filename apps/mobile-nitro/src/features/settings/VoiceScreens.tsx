@@ -66,6 +66,7 @@ import {
   cloudVoiceConnectionAtom,
   cloudVoiceKeysAtom,
   cloudVoiceModelsAtom,
+  mistralVoiceModelsAtom,
   type CloudVoiceDestination,
   getNativeVoice,
   installVoiceModel,
@@ -1103,6 +1104,12 @@ export function CloudVoiceScreen() {
     readonly provider: CloudSpeechProvider;
     readonly enable: boolean;
   } | null>(null);
+  const mistralResult = useAtomValue(
+    mistralVoiceModelsAtom(active?.provider === "mistral" ? environmentId : null),
+  );
+  const mistralModels = AsyncResult.isSuccess(mistralResult)
+    ? (mistralResult.value?.models ?? [])
+    : MISTRAL_TRANSCRIPTION_MODELS;
   const catalogAtom = cloudVoiceModelsAtom(
     editing?.provider === "openrouter" ? environmentId : null,
   );
@@ -1272,7 +1279,7 @@ export function CloudVoiceScreen() {
         </GroupedSection>
         {active?.provider === "mistral" && (
           <GroupedSection title={m(msg("Model"))}>
-            {MISTRAL_TRANSCRIPTION_MODELS.map((item) => (
+            {mistralModels.map((item) => (
               <ChoiceRow
                 key={item.id}
                 title={item.name}

@@ -19,6 +19,7 @@ export {
   getEnvironmentSpeechModels,
   getCloudSpeechKeys,
   getCloudSpeechModels,
+  getMistralSpeechModels,
   requireCloudSpeechKey,
   setCloudSpeechKey,
   startOpenRouterSignIn,
@@ -45,13 +46,14 @@ export {
   AudioDestination,
   cloudVoiceDestination,
   cloudVoiceModel,
+  mistralRealtimeModel,
   AudioGrant,
   ProviderAudioDestination,
   pendingAudioGrant,
   VOICE_AUDIO_GRANT_STORAGE_KEY,
   voiceAudioGrantSavedKey,
 } from "./destination.ts";
-export { openProviderSpeechStream, openSpeechStream } from "./stream.ts";
+export { realtimeVoiceTranscriber, openProviderSpeechStream, openSpeechStream } from "./stream.ts";
 export {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,

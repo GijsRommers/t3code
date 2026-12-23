@@ -26,6 +26,10 @@ export function cloudVoiceDestination(
   return { kind: "cloud", environmentId, provider };
 }
 
+export function mistralRealtimeModel(model: string | undefined) {
+  return model?.startsWith("realtime:") ? model.slice("realtime:".length) : undefined;
+}
+
 export function cloudVoiceModel(cloud: CloudDestination | undefined) {
   if (cloud?.provider === "mistral") return cloud.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
   return cloud?.provider === "openrouter" ? cloud.model : undefined;

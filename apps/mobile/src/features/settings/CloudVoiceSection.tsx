@@ -48,6 +48,7 @@ import {
   cloudVoiceConnectionAtom,
   cloudVoiceKeysAtom,
   cloudVoiceModelsAtom,
+  mistralVoiceModelsAtom,
   runSpeech,
 } from "../voice-input/voiceDestination";
 
@@ -163,6 +164,12 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     provider: CloudSpeechProvider;
     enable: boolean;
   } | null>(null);
+  const mistralResult = useAtomValue(
+    mistralVoiceModelsAtom(active?.provider === "mistral" ? id : null),
+  );
+  const mistralModels = AsyncResult.isSuccess(mistralResult)
+    ? (mistralResult.value?.models ?? [])
+    : MISTRAL_TRANSCRIPTION_MODELS;
   const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
@@ -308,7 +315,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
           </ListSection>
           {active?.provider === "mistral" && (
             <ListSection title={gt`Model`}>
-              {MISTRAL_TRANSCRIPTION_MODELS.map((item, index) => (
+              {mistralModels.map((item, index) => (
                 <ListChoiceRow
                   key={item.id}
                   label={item.name}

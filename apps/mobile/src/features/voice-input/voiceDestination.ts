@@ -13,8 +13,12 @@ import {
   getEnvironmentSpeechModels,
   cloudVoiceDestination,
   cloudVoiceModel,
+  mistralRealtimeModel,
+  realtimeVoiceTranscriber,
+  getEnvironmentSpeechStreamUrl,
   getCloudSpeechKeys,
   getCloudSpeechModels,
+  getMistralSpeechModels,
   requireCloudSpeechKey,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
@@ -168,6 +172,11 @@ function environmentTranscriber(
 ) {
   const provider = cloud?.provider;
   const model = cloudVoiceModel(cloud);
+  const realtime = provider === "mistral" ? mistralRealtimeModel(model) : undefined;
+  if (realtime)
+    return realtimeVoiceTranscriber(realtime, canSend, (signal) =>
+      runSpeech(getEnvironmentSpeechStreamUrl(prepared), signal, canSend),
+    );
   const mode = voiceM4aMode(prepared.descriptor?.capabilities);
   const useM4a = mode === "decode" || (mode === "passthrough" && provider !== undefined);
   return createEnvironmentTranscriber({
@@ -255,6 +264,11 @@ export const cloudVoiceModelsAtom = Atom.family((id: EnvironmentId | null) =>
   id === null
     ? Atom.make(Effect.succeed(null))
     : speechAtom(id, getCloudSpeechModels, cloudVoiceConnectionAtom),
+);
+export const mistralVoiceModelsAtom = Atom.family((id: EnvironmentId | null) =>
+  id === null
+    ? Atom.make(Effect.succeed(null))
+    : speechAtom(id, getMistralSpeechModels, cloudVoiceConnectionAtom),
 );
 export const voiceSpeechModelsAtom = Atom.family((id: EnvironmentId) =>
   speechAtom(id, (prepared) => getEnvironmentSpeechModels(prepared)),

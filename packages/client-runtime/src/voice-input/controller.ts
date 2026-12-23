@@ -62,6 +62,7 @@ export type VoiceInputErrorCode =
   | "microphone-disconnected";
 
 export type VoiceInputState = {
+  readonly preview?: string;
   readonly phase: VoiceInputPhase;
   readonly error: string | null;
   readonly i18nMessage?: MarkedText;
@@ -103,7 +104,7 @@ export type VoiceRecorderStatus = {
 
 export interface VoiceRecorder {
   readonly uri: string | null;
-  prepareToRecordAsync(signal?: AbortSignal): Promise<void>;
+  prepareToRecordAsync(signal?: AbortSignal, feedPcm?: (chunk: Uint8Array) => void): Promise<void>;
   record(): void;
   stop(): Promise<void>;
 }
@@ -486,7 +487,17 @@ export class VoiceInputController {
       try {
         if (transcriber)
           this.transcription = await runTranscriptionOperation(() =>
-            transcriber.prepare({ signal: abortController.signal }),
+            transcriber.prepare({
+              signal: abortController.signal,
+              onPreview: (preview) => {
+                if (this.isCurrent(operationToken) && this.state.phase === "recording")
+                  this.setState({ ...this.state, preview });
+              },
+              onError: (error) => {
+                if (this.isCurrent(operationToken))
+                  void this.interruptRecording(messageFromError(error));
+              },
+            }),
           );
       } catch (error) {
         if (this.isCurrent(operationToken)) this.setFailure(preparationFailure(error), "retry");
@@ -497,7 +508,10 @@ export class VoiceInputController {
       await this.dependencies.configureRecording();
       this.recordingConfigured = true;
       if (!this.isCurrent(operationToken)) return;
-      await this.dependencies.recorder.prepareToRecordAsync(abortController.signal);
+      await this.dependencies.recorder.prepareToRecordAsync(
+        abortController.signal,
+        this.transcription?.feedPcm,
+      );
       if (!this.isCurrent(operationToken)) return;
       if (this.dependencies.canStart?.() === false) return this.cancel();
       this.recordingUri = this.dependencies.recorder.uri;

@@ -3,6 +3,7 @@ import {
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
   cloudVoiceModel,
+  mistralRealtimeModel,
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
@@ -129,8 +130,8 @@ type HookInput = {
   readonly offerSetup?: boolean | undefined;
   /** The editor shows a first-use model download beside its mic, so setup skips the dialog. */
   readonly inlineSetup?: boolean | undefined;
-  /** False for editors that do not show live text, sparing them its updates and the stream's partial text. */
-  readonly readsActivity?: boolean | undefined;
+  /** A separate reader keeps realtime transcript updates out of the editor render. */
+  readonly readsActivity?: boolean | "separate" | undefined;
   readonly allowDraftEdits?: boolean;
   /** True for editors that draw the microphone level from this hook; each level re-renders them. */
   readonly readsLevel?: boolean | undefined;
@@ -295,7 +296,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;
   const preview = useVoiceInputSessionActivity(
-    input.readsActivity === false ? null : session,
+    (input.readsActivity ?? true) === true ? session : null,
     input.ownerKey,
     selectPreview,
   );
@@ -332,6 +333,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const latestSetupRef = useRef(setup);
   const latest = {
     input,
+    realtime: cloudProvider === "mistral" && Boolean(mistralRealtimeModel(cloudModel)),
     cleanupPrepared,
     session,
     destinationSession,
@@ -446,7 +448,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         clientSettings: getClientSettings(),
         cleanup: current.input.cleanup !== false,
         cleanupPrepared: current.cleanupPrepared,
-        partialText: current.input.readsActivity !== false,
+        partialText:
+          current.input.readsActivity === "separate"
+            ? current.realtime
+            : current.input.readsActivity !== false,
       };
     };
     // Once this editor shows another draft, its environment and cleanup must not see this one.

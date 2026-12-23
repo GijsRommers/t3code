@@ -278,6 +278,38 @@ it.effect("releases the stream when the engine never answers a frame", () =>
   }),
 );
 
+it.effect("releases native capture when a client never sends Stop", () =>
+  Effect.gen(function* () {
+    const released = yield* Deferred.make<void>();
+    const frames = yield* Queue.unbounded<string>();
+    yield* Queue.offer(
+      frames,
+      JSON.stringify({ type: "providerStart", providerInstanceId: "vibe", language: "auto" }),
+    );
+    const socket = Socket.make({
+      reader: Effect.succeed({
+        pull: Queue.take(frames).pipe(Effect.map((frame) => [frame] as const)),
+        upgrade: () => Effect.void,
+      }),
+      writer: Effect.succeed({ write: () => Effect.void, writeAll: () => Effect.void }),
+    });
+    yield* runSpeechSocket(
+      socket,
+      { startStream: () => Effect.die("unexpected local stream") },
+      {
+        startProviderStream: () =>
+          Effect.acquireRelease(Effect.succeed({ events: Stream.never, stop: Effect.never }), () =>
+            Deferred.succeed(released, undefined),
+          ),
+      },
+    ).pipe(Effect.scoped, Effect.forkChild);
+    yield* TestClock.adjust("5 minutes");
+    expect(yield* Deferred.isDone(released)).toBe(false);
+    yield* TestClock.adjust("15 seconds");
+    expect(yield* Deferred.isDone(released)).toBe(true);
+  }),
+);
+
 it.live("orders provider-native deltas through stop and releases their scope", () =>
   Effect.gen(function* () {
     const events = yield* Queue.unbounded<ProviderVoiceTranscriptionEvent>();
@@ -310,15 +342,13 @@ it.live("orders provider-native deltas through stop and releases their scope", (
           expect(await connection.next()).toEqual({ type: "ready" });
           Queue.offerUnsafe(events, { type: "delta", text: "hello" });
           expect(await connection.next()).toEqual({
-            type: "update",
-            revision: 1,
-            text: { committed: "hello", tentative: "" },
+            type: "providerDelta",
+            text: "hello",
           });
           connection.socket.send(JSON.stringify({ type: "providerFinish" }));
           expect(await connection.next()).toEqual({
-            type: "update",
-            revision: 2,
-            text: { committed: "hello world", tentative: "" },
+            type: "providerDelta",
+            text: " world",
           });
           expect(await connection.next()).toEqual({
             type: "finished",

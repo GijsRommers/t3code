@@ -222,6 +222,7 @@ export class VoiceInputSession {
             ...platformInput,
             prepared: key.prepared,
             providerInstanceId: key.providerInstanceId,
+            onLimit: () => void this.controller.stop(),
           })
         : key.prepared
           ? createBrowserVoiceInputPlatform({

@@ -2,6 +2,7 @@
 import { msg } from "gt-i18n";
 import { translatableError } from "../errors/translatable.ts";
 import {
+  PROVIDER_DICTATION_LIMIT_MS,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   type ProviderInstanceId,
   type SpeechAudioEncoding,
@@ -137,6 +138,8 @@ export function openSpeechStream(input: {
           clearTimeout(timer);
           pump();
           break;
+        case "providerDelta":
+          throw translatableError(msg("Unexpected speech stream response."));
         case "update":
           if (!inFlight.length || message.revision < revision)
             throw translatableError(msg("Unexpected speech stream response."));
@@ -207,6 +210,7 @@ export function openProviderSpeechStream(input: {
   readonly url: string;
   readonly providerInstanceId: ProviderInstanceId;
   readonly language: string;
+  readonly onLimit: () => void;
   readonly signal: AbortSignal;
   readonly canSend: () => boolean;
   readonly onText: (text: SpeechStreamText) => void;
@@ -233,7 +237,7 @@ export function openProviderSpeechStream(input: {
   let closed = false;
   let isReady = false;
   let finishSent = false;
-  let revision = 0;
+  let transcript = "";
   let timer: ReturnType<typeof setTimeout>;
   const cleanup = () => {
     clearTimeout(timer);
@@ -277,13 +281,15 @@ export function openProviderSpeechStream(input: {
           if (isReady) throw translatableError(msg("Unexpected speech stream response."));
           isReady = true;
           clearTimeout(timer);
+          timer = setTimeout(input.onLimit, PROVIDER_DICTATION_LIMIT_MS);
           resolveReady();
           break;
         case "update":
-          if (!isReady || message.revision <= revision)
-            throw translatableError(msg("Unexpected speech stream response."));
-          revision = message.revision;
-          if (message.text) input.onText(message.text);
+          throw translatableError(msg("Unexpected speech stream response."));
+        case "providerDelta":
+          if (!isReady) throw translatableError(msg("Unexpected speech stream response."));
+          transcript += message.text;
+          input.onText({ committed: transcript, tentative: "" });
           break;
         case "finished":
           if (!finishSent) throw translatableError(msg("Unexpected speech stream response."));

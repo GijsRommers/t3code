@@ -36,6 +36,7 @@ export function createProviderVoiceInputPlatform(input: {
   readonly prepared: PreparedConnection;
   readonly providerInstanceId: ProviderInstanceId;
   readonly hasAudioConsent: () => boolean;
+  readonly onLimit: () => void;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly onText: (text: SpeechStreamText) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
@@ -82,10 +83,13 @@ export function createProviderVoiceInputPlatform(input: {
           options,
         );
         throwIfVoiceTranscriptionAborted(options.signal);
+        // Snapshot cleanup preferences even though Vibe detects the language itself.
+        input.getTranscriptionOptions();
         const current = openProviderSpeechStream({
           url,
           providerInstanceId: input.providerInstanceId,
-          language: input.getTranscriptionOptions().speechLanguage,
+          language: "auto",
+          onLimit: input.onLimit,
           signal: options.signal,
           canSend: input.hasAudioConsent,
           onText: input.onText,

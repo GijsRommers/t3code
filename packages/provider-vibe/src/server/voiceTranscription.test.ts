@@ -27,12 +27,12 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   let activeStdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
   const seenRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
   let processCount = 0;
   const spawner = ChildProcessSpawner.make(() =>
     Effect.gen(function* () {
       processCount++;
-      const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       activeStdout = stdout;
       yield* Effect.addFinalizer(() =>
@@ -96,7 +96,12 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     environment: {},
     spawner,
   });
-  return { service, seenRequests, send };
+  return {
+    service,
+    seenRequests,
+    send,
+    crash: Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1)),
+  };
 });
 
 const defaultVibeSettings = Schema.decodeSync(VibeSettings)({});
@@ -178,4 +183,15 @@ it.effect("surfaces start failures and asynchronous transcription errors", () =>
     expect((yield* Effect.flip(stream.stop)).detail).toBe("Mistral sign-in required");
     yield* Scope.close(scope, Exit.void);
   }),
+);
+
+it.effect("reports a Vibe process exit while recording without waiting for Stop", () =>
+  Effect.gen(function* () {
+    const running = yield* fakeVibeProcess((method) =>
+      method === "voice/transcribeStart" ? startReply : undefined,
+    );
+    const stream = yield* running.service.start({ cwd: "/tmp", language: "auto" });
+    yield* running.crash;
+    expect(yield* Stream.runHead(stream.events)).toMatchObject({ value: { type: "error" } });
+  }).pipe(Effect.scoped),
 );

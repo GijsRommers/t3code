@@ -106,6 +106,13 @@ export function makeVibeVoiceTranscription(input: {
         );
       }
 
+      yield* client.awaitTermination.pipe(
+        Effect.catch(() =>
+          Queue.offer(events, { type: "error", message: "Vibe stopped during dictation." }),
+        ),
+        Effect.forkScoped,
+      );
+
       const stop = Effect.suspend(() => {
         if (failure) return Effect.fail(voiceError(failure));
         return client.voiceTranscribeStop({ sessionId }).pipe(

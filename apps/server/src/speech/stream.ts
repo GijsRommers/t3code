@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  PROVIDER_DICTATION_LIMIT_MS,
   SPEECH_STREAM_PATH,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   SpeechStreamCommand,
@@ -12,6 +13,7 @@ import {
   type ProviderVoiceTranscriptionStream,
 } from "@t3tools/provider-core/server/voiceTranscription";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -80,8 +82,7 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
   const send = (event: SpeechStreamEvent) => writer.write(JSON.stringify(event));
   let stream: SpeechService.SpeechStream | undefined;
   let providerStream: ProviderVoiceTranscriptionStream | undefined;
-  let providerTranscript = "";
-  let providerRevision = 0;
+  const providerStarted = yield* Deferred.make<void>();
   let ended = false;
   const fail = Effect.fn("speech.failSocket")(function* (message: string) {
     if (ended) return;
@@ -95,14 +96,7 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
         Effect.gen(function* () {
           if (ended) return;
           if (event.type === "delta") {
-            providerTranscript += event.text;
-            providerRevision++;
-            yield* send({
-              type: "update",
-              revision: providerRevision,
-              text: { committed: providerTranscript, tentative: "" },
-            });
-            return;
+            return yield* send({ type: "providerDelta", text: event.text });
           }
           if (event.type === "error") return yield* fail(event.message);
           ended = true;
@@ -140,12 +134,11 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
           const startProvider = options.startProviderStream;
           if (!startProvider)
             return yield* fail("Native provider dictation is not available for this connection.");
-          providerTranscript = "";
-          providerRevision = 0;
           providerStream = yield* startProvider({
             providerInstanceId: command.providerInstanceId,
             language: command.language,
           }).pipe(Scope.provide(scope));
+          yield* Deferred.succeed(providerStarted, undefined);
           // Queue deltas until the client has received the ready response.
           yield* send({ type: "ready" });
           yield* forwardProviderEvents(providerStream);
@@ -231,7 +224,11 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
       });
     }
   });
-  yield* Effect.raceFirst(read, idle).pipe(Effect.ignore);
+  // Allow the client's automatic Stop to drain, even when it races the recording limit.
+  const deadline = Deferred.await(providerStarted).pipe(
+    Effect.andThen(Effect.sleep(PROVIDER_DICTATION_LIMIT_MS + 15_000)),
+  );
+  yield* Effect.raceFirst(read, Effect.raceFirst(idle, deadline)).pipe(Effect.ignore);
 });
 
 export const speechStreamRouteLayer = Layer.unwrap(

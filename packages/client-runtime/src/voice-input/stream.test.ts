@@ -56,7 +56,9 @@ async function connectProvider() {
   const abort = new AbortController();
   const onText = vi.fn();
   const onError = vi.fn();
+  const onLimit = vi.fn();
   const stream = openProviderSpeechStream({
+    onLimit,
     url: "wss://environment.test/ws/voice",
     providerInstanceId: ProviderInstanceId.make("vibe"),
     language: "en",
@@ -74,7 +76,7 @@ async function connectProvider() {
   });
   socket.receive({ type: "ready" });
   await stream.ready;
-  return { socket, abort, onText, onError, stream };
+  return { socket, abort, onText, onError, stream, onLimit };
 }
 
 it("drains ordered PCM before finishing and replaces tentative hypotheses", async () => {
@@ -174,16 +176,8 @@ it("sends negotiated PCM16 in merged frames and accepts acknowledgements without
 
 it("renders provider deltas and resolves the final transcript after providerFinish", async () => {
   const { socket, stream, onText } = await connectProvider();
-  socket.receive({
-    type: "update",
-    revision: 1,
-    text: { committed: "hello", tentative: "" },
-  });
-  socket.receive({
-    type: "update",
-    revision: 2,
-    text: { committed: "hello world", tentative: "" },
-  });
+  socket.receive({ type: "providerDelta", text: "hello" });
+  socket.receive({ type: "providerDelta", text: " world" });
   expect(onText.mock.calls.map(([text]) => text)).toEqual([
     { committed: "hello", tentative: "" },
     { committed: "hello world", tentative: "" },
@@ -213,8 +207,11 @@ it("surfaces provider transcription errors", async () => {
 it("allows a quiet provider recording but times out a stalled stop", async () => {
   vi.useFakeTimers();
   try {
-    const { socket, stream } = await connectProvider();
+    const { socket, stream, onLimit } = await connectProvider();
     await vi.advanceTimersByTimeAsync(120_000);
+    expect(onLimit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(onLimit).toHaveBeenCalledTimes(1);
     expect(socket.closed).toBe(false);
     const final = stream.finish();
     await vi.advanceTimersByTimeAsync(120_000);

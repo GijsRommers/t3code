@@ -476,6 +476,7 @@ it("uses declared provider-native dictation on this machine without browser capt
   mocks.clientHost.add("env-a");
   mocks.providersByEnvironment.set("env-a", [nativeProvider()]);
   setNativeDestination("env-a");
+  mocks.settings = { speechLanguage: "fr" };
   await using screen = await render(<Probe acceptsAudio showLevels />);
   expect(mocks.voice.available).toBe(true);
   expect(mocks.voice.rawAudio).toBe(false);

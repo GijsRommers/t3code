@@ -395,6 +395,250 @@ const rollbackToFirstTurn = (
 const describeVibe = it.layer(layerTest, { buildPerTest: true });
 
 describeVibe("Vibe adapter against an in-memory app-server", (it) => {
+  it.effect.each([
+    "lost successor",
+    "terminal during approval",
+    "compaction",
+    "compaction after terminal",
+    "stop predecessor",
+  ] as const)("validates native goal lineage and handles %s", (scenario) =>
+    Effect.gen(function* () {
+      const sessionId = "native-session";
+      const goal = {
+        goalId: "g",
+        revision: 1,
+        objectiveRevision: 1,
+        objective: "Fix layout",
+        status: "active",
+        tokensUsed: 0,
+        timeUsedSeconds: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      let nativeId = "native";
+      const effect = { kind: "shell", input: { command: "true" } };
+      const callback = {
+        callbackId: "approval",
+        sessionId,
+        turnId: "native",
+        id: "approval",
+        type: "callback",
+        state: { status: "open" },
+        relatedEntryId: "tool",
+        detail: {
+          kind: "approval",
+          choices: ["approve", "deny"],
+          effect,
+          relatedEntryId: "tool",
+        },
+      };
+      let checking = false;
+      const hook = (id: number) => ({
+        id,
+        method: "hooks/invoke",
+        params: {
+          sessionId,
+          turnId: nativeId,
+          hookId: "t3-goal-pre_agent",
+          hookType: "pre_agent",
+          input: {
+            prompt: "<goal_objective>\nFix layout\n</goal_objective>\nGoal state: revision 1,",
+          },
+        },
+      });
+      let activated = false;
+      let inputEntryId: string | null = null;
+      let continued = false;
+      const vibe = yield* openFakeVibe((method, params) => {
+        if (method === "initialize")
+          return {
+            result: {
+              serverInfo: { name: "vibe-app-server", version: "3.2.9" },
+              protocolVersion: 1,
+              registeredClientHooks: ["t3-goal-pre_agent", "t3-goal-pre_llm", "t3-goal-pre_tool"],
+            },
+          };
+        if (method === "session/turns/list")
+          return { result: { items: [nativeTurn("native", "completed")] } };
+        if (method === "session/read")
+          return {
+            ...(checking
+              ? {
+                  notifications: [
+                    notification("turn/completed", { turn: nativeTurn("native", "completed") }),
+                  ],
+                }
+              : {}),
+            result: {
+              runtimeGeneration: "gen",
+              state: {
+                session: {
+                  id: sessionId,
+                  goal: activated ? goal : null,
+                  loops: [],
+                  capabilities: { supportsGoals: true },
+                },
+                turns: activated ? [{ ...nativeTurn(nativeId, "in_progress"), inputEntryId }] : [],
+                turnQueue: { items: [], paused: false },
+                activeCallbacks: checking ? [callback] : [],
+                history: continued
+                  ? [
+                      {
+                        type: "notice",
+                        id: "notice",
+                        turnId: nativeId,
+                        sessionId,
+                        detail: { kind: "goal", event: "continued", goalId: "g" },
+                      },
+                      ...(checking
+                        ? [
+                            callback,
+                            {
+                              id: "tool",
+                              sessionId,
+                              turnId: "native",
+                              type: "effect",
+                              state: { status: "running" },
+                              detail: effect,
+                            },
+                          ]
+                        : []),
+                    ]
+                  : [],
+              },
+            },
+          };
+        if (method === "goal/set") {
+          if (params["status"] === "paused")
+            return { error: { code: "conflict", message: "replaced" } };
+          activated = true;
+          return { result: { goal }, notifications: [hook(101)] };
+        }
+        if (method === "goal/get") return { result: { goal } };
+        return undefined;
+      });
+      const input = vibe.turnInput(1);
+      const start = yield* vibe.runtime
+        .startTurn({ ...input, message: { ...input.message, text: "/goal Fix layout" } })
+        .pipe(Effect.forkChild);
+      expect(yield* Queue.take(vibe.responses)).toMatchObject({
+        id: 101,
+        result: { decision: "deny" },
+      });
+      continued = true;
+      inputEntryId = "foreign";
+      yield* vibe.send(hook(102));
+      expect(yield* Queue.take(vibe.responses)).toMatchObject({
+        id: 102,
+        result: { decision: "deny" },
+      });
+      inputEntryId = null;
+      yield* vibe.send(hook(103));
+      expect(yield* Queue.take(vibe.responses)).toMatchObject({
+        id: 103,
+        result: { decision: "allow" },
+      });
+      yield* Fiber.join(start);
+      const first = (yield* vibe.takeEvent(
+        "provider_turn.updated",
+        (e) => e.providerTurn.status === "running",
+      )).providerTurn;
+      const compact = scenario === "compaction" || scenario === "compaction after terminal";
+      if (scenario === "terminal during approval" || compact) {
+        yield* vibe.send(callbackCall(104, { callback }));
+        expect(yield* Queue.take(vibe.responses)).toMatchObject({ result: { accepted: true } });
+        const { runtimeRequest } = yield* vibe.takeEvent("runtime_request.updated");
+        if (compact) {
+          if (scenario === "compaction after terminal")
+            yield* vibe.notify("turn/completed", { turn: nativeTurn("native", "completed") });
+          yield* vibe.notify("session/compacted", {
+            sessionId: "new",
+            oldSessionId: sessionId,
+            eventId: 51,
+            state: {
+              session: { id: "new", goal: { ...goal, status: "paused", revision: 2 } },
+              turns: [{ ...nativeTurn("native", "in_progress"), sessionId: "new" }],
+            },
+          });
+          expect(yield* vibe.takeRequest("turn/interrupt")).toEqual({
+            sessionId: "new",
+            expectedTurnId: "native",
+          });
+        }
+        checking = true;
+        expect(
+          (yield* Effect.exit(
+            vibe.runtime.respondToRuntimeRequest({
+              requestId: runtimeRequest.id,
+              decision: "accept",
+            }),
+          ))._tag,
+        ).toBe("Failure");
+        expect(vibe.seenRequests.some((r) => r.method === "callback/result")).toBe(false);
+        const id = compact ? "new" : sessionId;
+        yield* vibe.notify("history/entryAdded", {
+          sessionId: id,
+          eventId: 52,
+          entry: { ...callback, sessionId: id, state: { status: "cancelled" } },
+        });
+        expect((yield* vibe.takeEvent("runtime_request.updated")).runtimeRequest.status).toBe(
+          "cancelled",
+        );
+        if (compact) {
+          if (scenario === "compaction")
+            yield* vibe.notify("turn/completed", {
+              sessionId: id,
+              turn: { ...nativeTurn("native", "interrupted"), sessionId: id },
+            });
+          expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({ status: "interrupted" });
+          return;
+        }
+      } else yield* vibe.notify("turn/completed", { turn: nativeTurn("native", "completed") });
+      yield* vibe.takeRequest("goal/get");
+      if (scenario === "stop predecessor") {
+        nativeId = "second";
+        yield* vibe.send(hook(105));
+        expect(yield* Queue.take(vibe.responses)).toMatchObject({
+          result: { decision: "allow" },
+        });
+        yield* vibe.runtime.interruptTurn({
+          providerThread: vibe.providerThread,
+          providerTurnId: first.id,
+        });
+        expect(yield* vibe.takeRequest("turn/interrupt")).toMatchObject({
+          expectedTurnId: "second",
+        });
+        yield* vibe.notify("turn/completed", { turn: nativeTurn("second", "interrupted") });
+        expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({ status: "interrupted" });
+        return;
+      }
+      yield* TestClock.adjust("11 seconds");
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({ status: "interrupted" });
+      expect(
+        vibe.seenRequests.filter((r) => r.method === "goal/set").map((r) => r.params),
+      ).toMatchObject([
+        { objective: "Fix layout" },
+        { status: "paused", expectedGoalId: "g", expectedRevision: 1 },
+      ]);
+    }),
+  );
+  it.effect("never sends a goal as text when Vibe does not register strict hooks", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      const input = vibe.turnInput(1);
+      const result = yield* Effect.exit(
+        vibe.runtime.startTurn({
+          ...input,
+          message: { ...input.message, text: "/goal Fix the layout" },
+        }),
+      );
+      expect(result._tag).toBe("Failure");
+      expect(
+        vibe.seenRequests.some(({ method }) => method === "turn/start" || method === "goal/set"),
+      ).toBe(false);
+    }),
+  );
+
   it.effect("offers a Vibe prompt suggestion after a completed human turn", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe(

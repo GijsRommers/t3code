@@ -189,6 +189,31 @@ describe("VibeAppServerClient over in-memory stdio", () => {
     expect(isPublicGoal({ ...budgetLimitedGoal, reachedBudget: "unknown" })).toBe(false);
   });
 
+  it.effect("keeps reading replies while a hook verifies its session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const client = yield* VibeClient.make(stdio);
+        yield* client.handleUnknownServerRequest(() =>
+          client.goalGet({ sessionId: "s1" }).pipe(
+            Effect.map(({ goal }) => ({
+              decision: goal?.status === "active" ? "allow" : "deny",
+            })),
+          ),
+        );
+        yield* serverLine(input, { jsonrpc: "2.0", method: "hooks/invoke", id: 12, params: {} });
+        const read = JSON.parse(yield* Queue.take(output)) as { id: number; method: string };
+        expect(read.method).toBe("goal/get");
+        yield* serverLine(input, { jsonrpc: "2.0", id: read.id, result: { goal: null } });
+        expect(JSON.parse(yield* Queue.take(output))).toEqual({
+          jsonrpc: "2.0",
+          id: 12,
+          result: { decision: "deny" },
+        });
+      }),
+    ),
+  );
+
   it.effect("accepts split replies and releases requests when a frame exceeds the limit", () =>
     Effect.scoped(
       Effect.gen(function* () {

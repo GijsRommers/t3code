@@ -1,5 +1,7 @@
 import {
   NodeId,
+  parseGoalCommand,
+  type OrchestrationV2ProviderGoal,
   ProviderInstanceId,
   RunId,
   RunAttemptId,
@@ -72,6 +74,14 @@ import {
   vibeAgentForRuntimeMode,
   vibeModelPickError,
 } from "./appServerSupport.ts";
+import {
+  goalHooks,
+  matchesGoalPrompt,
+  goalTurnNotice,
+  ownsGoalTurn,
+  sameGoal,
+  matchesGoalCallback,
+} from "./goals.ts";
 import { VibeProviderCapabilities } from "./capabilities.ts";
 import { vibeEffectSettled, vibeHistoryTurnItem } from "./historyItems.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";
@@ -162,7 +172,35 @@ interface RunIdentity {
   readonly model: string;
 }
 
+const providerGoalFromVibe = (goal: VibeAppServer.PublicGoal): OrchestrationV2ProviderGoal => ({
+  objective: goal.objective,
+  status: goal.status,
+  tokensUsed: Math.max(0, goal.tokensUsed),
+  tokenBudget: goal.tokenBudget ?? null,
+  timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
+});
+
+const describeProviderGoal = (goal: OrchestrationV2ProviderGoal) =>
+  `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;
+
+interface GoalChain {
+  readonly sessionId: string;
+  readonly generation: string;
+  readonly client: VibeClient;
+  readonly goal: VibeAppServer.PublicGoal;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
+  readonly context: string;
+  readonly admitted: Deferred.Deferred<void>;
+  run: RunIdentity;
+  turnId?: string;
+  waiting?: OrchestrationV2ProviderTurn;
+  stopping: boolean;
+}
+
 interface VibeConnection {
+  readonly interactive: boolean;
+  readonly canInspectStoredSession: boolean;
+  pristine?: boolean;
   readonly client: VibeClient;
   readonly scope: Scope.Closeable;
   closing: boolean;
@@ -293,9 +331,11 @@ interface AdapterState {
     RuntimeRequestId,
     {
       readonly callbackId: string;
-      readonly sessionId: string;
+      readonly delivered: Record<string, unknown>;
+      sessionId: string;
       /** An answer is on its way to Vibe. */
       responding: boolean;
+      closedAt?: DateTime.Utc;
       readonly runtimeRequest: OrchestrationV2RuntimeRequest;
       readonly turnItem: Extract<
         OrchestrationV2TurnItem,
@@ -334,14 +374,17 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const sessionScope = yield* Scope.Scope;
     const termination = yield* Deferred.make<never, ProviderAdapter.ProviderAdapterProtocolError>();
 
-    const spawnClient = Effect.fn("VibeAdapter.spawnClient")(function* () {
-      const { client } = yield* spawnVibeAppServer({
+    const spawnClient = Effect.fn("VibeAdapter.spawnClient")(function* (interactive = false) {
+      const { client, registeredClientHooks, protocolVersion } = yield* spawnVibeAppServer({
         settings: options.settings,
         cwd,
         environment,
         clientName: "t3-code",
         capabilities: {
           callbackKinds: ["approval", "user_input"],
+          ...(interactive
+            ? { clientHooks: ["hooks/invoke"], clientHookDefinitions: goalHooks }
+            : {}),
           clientTools: ["filesystem/read", "filesystem/write"],
         },
       }).pipe(
@@ -349,7 +392,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         Effect.mapError(protocolError),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
-      return client;
+      if (
+        interactive &&
+        (protocolVersion !== 1 ||
+          !goalHooks.every((hook) => registeredClientHooks?.includes(hook.id)))
+      ) {
+        return yield* adapterError(
+          "Vibe did not register the required goal hooks. Update Vibe and try again.",
+        );
+      }
+      return { client, canInspectStoredSession: protocolVersion === 1 };
     });
 
     const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
@@ -419,11 +471,24 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (entry["type"] === "callback") {
         const status = asRecord(entry["state"])?.["status"];
         const pending =
-          status === "expired" || status === "cancelled"
+          status === "expired" || status === "cancelled" || (chain && status === "answered")
             ? findCallback(entry["callbackId"], entry["sessionId"])
             : undefined;
-        if (pending) {
-          yield* cancelCallback(pending[0], entryTime(entry, "updatedAt") ?? (yield* DateTime.now));
+        if (
+          pending &&
+          (!chain ||
+            (entry["turnId"] === chain.turnId &&
+              entry["sessionId"] === pending[1].sessionId &&
+              entry["relatedEntryId"] === pending[1].delivered["relatedEntryId"]))
+        ) {
+          const closedAt = entryTime(entry, "updatedAt") ?? (yield* DateTime.now);
+          if (chain && pending[1].responding) {
+            pending[1].closedAt = closedAt;
+            return;
+          }
+          yield* cancelCallback(pending[0], closedAt);
+          if (chain && state.deferredTerminals.size)
+            yield* flushDeferredTerminal.pipe(Effect.forkIn(connection.scope));
         }
         return;
       }
@@ -597,6 +662,23 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       agentFeedback: "off",
     };
 
+    let chain: GoalChain | undefined;
+    let activating: Deferred.Deferred<void> | undefined;
+    let goalReadVersion = 0;
+    const projectGoal = Effect.fnUntraced(function* (goal: VibeAppServer.PublicGoal | null) {
+      if (!state.thread) return;
+      goalReadVersion++;
+      const projected = goal === null ? null : providerGoalFromVibe(goal);
+      if (Equal.equals(state.thread.goal ?? null, projected)) return;
+      state.thread = { ...state.thread, goal: projected, updatedAt: yield* DateTime.now };
+      yield* emit({
+        type: "provider_thread.updated",
+        driver: VIBE_PROVIDER,
+        providerThread: state.thread,
+        ...(!state.activeTurn ? { sessionScoped: true } : {}),
+      });
+    });
+
     const sessionIdOf = () => state.thread?.nativeThreadRef?.nativeId ?? undefined;
     const historyReloads = new Map<string, { revision: number }>();
     const historyReloadLock = yield* Semaphore.make(1);
@@ -675,6 +757,71 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       }
     });
 
+    const finishWaiting = Effect.fnUntraced(function* (
+      owner: GoalChain,
+      status: "completed" | "interrupted",
+    ) {
+      const turn = owner.waiting;
+      if (chain !== owner || !turn) return;
+      chain = undefined;
+      yield* updateThread("idle", undefined);
+      yield* emit({
+        type: "turn.terminal",
+        driver: VIBE_PROVIDER,
+        providerThreadId: turn.providerThreadId,
+        providerTurnId: turn.id,
+        runOrdinal: owner.run.ordinal,
+        threadDisposition: "reusable",
+        status,
+        failure: null,
+      });
+    });
+
+    const pauseOwned = Effect.fnUntraced(function* (owner: GoalChain) {
+      if (
+        chain !== owner ||
+        connection.client !== owner.client ||
+        connection.attachedSessionId !== owner.sessionId
+      )
+        return;
+      owner.stopping = true;
+      const paused = yield* owner.client
+        .goalSet({
+          sessionId: owner.sessionId,
+          expectedGoalId: owner.goal.goalId,
+          expectedRevision: owner.goal.revision,
+          status: "paused",
+        })
+        .pipe(Effect.timeoutOption("3 seconds"), Effect.orElseSucceed(Option.none));
+      if (chain === owner && Option.isSome(paused)) yield* projectGoal(paused.value.goal);
+    });
+
+    const checkGoalEnd = Effect.fnUntraced(function* (
+      owner: GoalChain,
+      turn: OrchestrationV2ProviderTurn,
+    ) {
+      const read = yield* owner.client
+        .goalGet({ sessionId: owner.sessionId })
+        .pipe(Effect.timeoutOption("3 seconds"), Effect.orElseSucceed(Option.none));
+      if (chain !== owner || owner.waiting !== turn) return;
+      if (Option.isSome(read)) {
+        const current = read.value.goal ?? null;
+        yield* projectGoal(current);
+        if (!sameGoal(owner.goal, current)) {
+          return yield* finishWaiting(
+            owner,
+            current === null || current.status === "complete" ? "completed" : "interrupted",
+          );
+        }
+      }
+      // Vibe schedules continuations on an idle tick. A lost tick must not pin the run.
+      yield* Effect.sleep("10 seconds");
+      if (chain === owner && owner.waiting === turn) {
+        yield* pauseOwned(owner);
+        yield* finishWaiting(owner, "interrupted");
+      }
+    });
+
     const applyCompactionHandoff = Effect.fnUntraced(function* (record: Record<string, unknown>) {
       const previousSessionId = nonEmpty(record["oldSessionId"]);
       const decoded = decodeNativeSessionState(record["state"]);
@@ -686,6 +833,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (currentSessionId !== previousSessionId) return;
 
       const changedSession = nativeSessionId !== previousSessionId;
+      const compactedOwner = chain;
+      if (compactedOwner) {
+        compactedOwner.stopping = true;
+        yield* finishWaiting(compactedOwner, "interrupted");
+      }
       const previousEntries = new Map(state.entries);
       const updatedAt = yield* DateTime.now;
       const watermark =
@@ -693,17 +845,19 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (changedSession) {
         connection.attachedSessionId = nativeSessionId;
         connection.unreconciledSessionId = undefined;
-        for (const [requestId, pending] of state.callbackByRequest) {
-          if (pending.sessionId === previousSessionId) {
-            state.callbackByRequest.set(requestId, { ...pending, sessionId: nativeSessionId });
-          }
+        for (const pending of state.callbackByRequest.values()) {
+          if (pending.sessionId === previousSessionId) pending.sessionId = nativeSessionId;
         }
         for (const [nativeTurnId, deferred] of state.deferredTerminals) {
           const params = asRecord(deferred.params);
           if (params?.["sessionId"] === previousSessionId) {
             state.deferredTerminals.set(nativeTurnId, {
               ...deferred,
-              params: { ...params, sessionId: nativeSessionId },
+              params: {
+                ...params,
+                sessionId: nativeSessionId,
+                turn: { ...asRecord(params["turn"]), sessionId: nativeSessionId },
+              },
               turn: {
                 ...deferred.turn,
                 providerTurn: {
@@ -752,19 +906,59 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         });
         const active = state.activeTurn;
         if (active) {
-          const providerTurn = {
-            ...active.providerTurn,
-            nativeThreadRef: nativeRef(nativeSessionId),
+          const migrated = state.deferredTerminals.get(active.nativeTurnId)?.turn ?? {
+            ...active,
+            providerTurn: { ...active.providerTurn, nativeThreadRef: nativeRef(nativeSessionId) },
           };
-          state.activeTurn = { ...active, providerTurn };
+          const { providerTurn } = migrated;
+          state.activeTurn = migrated;
           state.observedTurns.set(active.nativeTurnId, { turn: providerTurn, run: active.run });
           yield* emit({ type: "provider_turn.updated", driver: VIBE_PROVIDER, providerTurn });
         }
       }
 
+      if (connection.interactive) yield* projectGoal(nativeState.session.goal ?? null);
+      const target = compactedOwner?.turnId;
+      if (
+        target &&
+        compactedOwner &&
+        chain === compactedOwner &&
+        state.activeTurn?.nativeTurnId === target
+      ) {
+        // The handoff invalidates the hook generation. Only interrupt the already admitted turn.
+        const attached = connection;
+        yield* attached.client
+          .turnInterrupt({ sessionId: nativeSessionId, expectedTurnId: target })
+          .pipe(
+            Effect.timeout("5 seconds"),
+            Effect.ignore,
+            Effect.andThen(Effect.sleep("10 seconds")),
+            Effect.andThen(
+              Effect.suspend(() =>
+                chain === compactedOwner && state.activeTurn?.nativeTurnId === target
+                  ? Deferred.fail(
+                      termination,
+                      unconfirmed("Vibe did not confirm the goal stopped after compaction."),
+                    )
+                  : Effect.void,
+              ),
+            ),
+            Effect.forkIn(attached.scope),
+          );
+      }
       for (const item of nativeState.history ?? []) {
         const entry = asRecord(item);
         const entryId = nonEmpty(entry?.["id"]);
+        if (
+          entry &&
+          entryId &&
+          compactedOwner &&
+          entry["type"] === "callback" &&
+          entry["sessionId"] === nativeSessionId
+        ) {
+          yield* projectHistoryEntry(entry, entryId, input.threadId);
+          continue;
+        }
         if (
           !entry ||
           !entryId ||
@@ -825,6 +1019,35 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           yield* recordChildSession(record["childSession"]);
         return;
       }
+      if (method === "session/updated") {
+        // Patches can predate the adoption snapshot. Read the current value instead of replaying them.
+        const owner = chain;
+        const patch = record["patch"];
+        if (
+          owner &&
+          !owner.stopping &&
+          !owner.waiting &&
+          notificationSessionId === owner.sessionId &&
+          Array.isArray(patch) &&
+          patch.some((op) => {
+            const path = asRecord(op)?.["path"];
+            return path === "/goal" || (typeof path === "string" && path.startsWith("/goal/"));
+          })
+        ) {
+          const version = ++goalReadVersion;
+          yield* owner.client.goalGet({ sessionId: owner.sessionId }).pipe(
+            Effect.timeout("3 seconds"),
+            Effect.flatMap((result) =>
+              version === goalReadVersion && chain === owner && !owner.waiting && !owner.stopping
+                ? projectGoal(result.goal ?? null)
+                : Effect.void,
+            ),
+            Effect.ignore,
+            Effect.forkIn(connection.scope),
+          );
+        }
+        return;
+      }
       const eventId = record["eventId"];
       const historyEntryId = historyNotificationEntryId(method, record);
       const historyEventId = !childSession && typeof eventId === "number" ? eventId : undefined;
@@ -849,6 +1072,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             nativeTurnId,
           });
         if (state.observedTurns.has(nativeTurnId)) return;
+        if (
+          connection.interactive &&
+          !persistedTurn &&
+          (!state.startingRun || chain?.turnId !== nativeTurnId)
+        )
+          return;
         const run = state.startingRun;
         const startingInput = state.startingInput;
         state.startingRun = undefined;
@@ -913,6 +1142,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               ? state.recoveredStop
               : undefined);
         if (!tracked) return;
+        if (
+          chain &&
+          (notificationSessionId !== sessionIdOf() ||
+            turn?.["sessionId"] !== notificationSessionId ||
+            chain.turnId !== nativeTurnId)
+        )
+          return;
         // A held terminal can be replayed after another one already settled its turn.
         if (state.observedTurns.get(nativeTurnId)?.turn.completedAt != null) return;
         const { providerTurn, runOrdinal, run, input: turnInput } = tracked;
@@ -922,10 +1158,28 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           historyReloads.size > 0 ||
           [...state.callbackByRequest.values()].some(
             (pending) =>
-              pending.responding && pending.runtimeRequest.providerTurnId === providerTurnId,
+              (pending.responding || chain?.turnId === nativeTurnId) &&
+              pending.runtimeRequest.providerTurnId === providerTurnId,
           )
         ) {
           // The reader must keep running to receive the in-flight reply, which belongs to this turn.
+          if (chain?.turnId === nativeTurnId && !state.deferredTerminals.has(nativeTurnId)) {
+            const owner = chain;
+            yield* Effect.sleep("20 seconds").pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (chain !== owner || !state.deferredTerminals.has(nativeTurnId))
+                    return Effect.void;
+                  owner.stopping = true;
+                  return Deferred.fail(
+                    termination,
+                    unconfirmed("Vibe did not confirm closure of the goal request."),
+                  );
+                }),
+              ),
+              Effect.forkIn(connection.scope),
+            );
+          }
           state.deferredTerminals.set(nativeTurnId, { method, params, turn: tracked });
           return;
         }
@@ -934,8 +1188,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const status = nonEmpty(turn?.["status"]) ?? method.replace("turn/", "");
         // A user-cancelled turn is its own terminal status, not a failure.
         const terminalStatus =
-          VibeAppServer.TERMINAL_TURN_STATUSES.find((terminal) => terminal === status) ??
-          "completed";
+          chain?.turnId === nativeTurnId &&
+          (turn?.["skipReason"] || (chain.stopping && status === "completed"))
+            ? "interrupted"
+            : (VibeAppServer.TERMINAL_TURN_STATUSES.find((terminal) => terminal === status) ??
+              "completed");
         for (const [entryId, entry] of state.entries) {
           if (entry["turnId"] !== nativeTurnId || !isOpenHistoryEntry(entry)) continue;
           const finalEntry = settledHistoryEntry(entry, { status: terminalStatus, completedAt });
@@ -960,6 +1217,29 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           else yield* cancelCallback(requestId, completedAt);
         }
         if (state.activeTurn === tracked) state.activeTurn = undefined;
+        const owner = chain;
+        if (owner && owner.turnId === nativeTurnId) {
+          if (!owner.stopping && terminalStatus === "completed" && !turn?.["skipReason"]) {
+            owner.waiting = completedTurn;
+            yield* checkGoalEnd(owner, completedTurn).pipe(Effect.forkIn(connection.scope));
+            return;
+          }
+          chain = undefined;
+          const version = ++goalReadVersion;
+          yield* owner.client.goalGet({ sessionId: owner.sessionId }).pipe(
+            Effect.timeout("3 seconds"),
+            Effect.flatMap((result) =>
+              version === goalReadVersion &&
+              connection.client === owner.client &&
+              !chain &&
+              sessionIdOf() === owner.sessionId
+                ? projectGoal(result.goal ?? null)
+                : Effect.void,
+            ),
+            Effect.ignore,
+            Effect.forkIn(connection.scope),
+          );
+        }
         if (!state.activeTurn) yield* updateThread("idle", undefined);
         yield* emit({
           type: "turn.terminal",
@@ -1037,7 +1317,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return;
       }
     }, notificationProjectionLock.withPermits(1));
-    const flushDeferredTerminal = Effect.suspend(() => {
+    const flushDeferredTerminal: Effect.Effect<void> = Effect.suspend(() => {
       const deferred = [...state.deferredTerminals.values()];
       state.deferredTerminals.clear();
       return Effect.forEach(
@@ -1092,6 +1372,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     // surface them as a live runtime request, ack the call, and answer later via `callback/result`.
     const projectCallback = Effect.fn("VibeAdapter.projectCallback")(function* (
       callback: NonNullable<ReturnType<typeof vibeCallback>>,
+      delivered: Record<string, unknown>,
     ) {
       const { callbackId, kind, questions, sessionId, turnId, prompt, reason, options } = callback;
       const rootSessionId = sessionIdOf();
@@ -1103,7 +1384,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       } else if (!state.childSessions.has(nativeSessionId)) {
         return false;
       }
-      if (findCallback(callbackId, nativeSessionId)) return true;
+      const duplicate = findCallback(callbackId, nativeSessionId);
+      if (duplicate)
+        return !connection.interactive || Equal.equals(duplicate[1].delivered, delivered);
       const requestId = yield* idAllocator.allocate
         .runtimeRequest({
           driver: VIBE_PROVIDER,
@@ -1158,6 +1441,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         resolvedAt: null,
       };
       state.callbackByRequest.set(requestId, {
+        delivered,
         callbackId,
         sessionId: nativeSessionId,
         responding: false,
@@ -1195,7 +1479,20 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       }
       const callback = vibeCallback(params);
       if (!callback) return refuseVibeCallback(params);
-      const projection = projectCallback(callback);
+      const delivered = asRecord(asRecord(params)?.["callback"]);
+      if (!delivered) return refuseVibeCallback(params);
+      if (
+        connection.interactive &&
+        (state.adoptingThread ||
+          !chain ||
+          chain.stopping ||
+          chain.turnId !== callback.turnId ||
+          chain.sessionId !== callback.sessionId ||
+          chain.client !== client ||
+          !callback.turnId)
+      )
+        return refuseVibeCallback(params);
+      const projection = projectCallback(callback, delivered);
       const callbackSessionId = callback.sessionId ?? sessionIdOf();
       if (state.adoptingThread) {
         if (!callbackSessionId) return refuseVibeCallback(params);
@@ -1246,13 +1543,124 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       return { callbackId: callback.callbackId, accepted: true };
     });
 
-    const openConnection = Effect.fn("VibeAdapter.openConnection")(function* () {
+    const handleGoalHook = Effect.fn("VibeAdapter.goalHook")(function* (
+      attached: VibeConnection,
+      params: unknown,
+    ) {
+      const deny = { decision: "deny" };
+      const hook = asRecord(params);
+      const turnId = nonEmpty(hook?.["turnId"]);
+      const kind = hook?.["hookType"];
+      if (activating) yield* Deferred.await(activating);
+      const owner = chain;
+      if (
+        !owner ||
+        owner.stopping ||
+        !turnId ||
+        !attached.interactive ||
+        attached.closing ||
+        attached.client !== owner.client ||
+        hook?.["sessionId"] !== owner.sessionId ||
+        hook["parentSessionId"] != null ||
+        state.adoptingThread ||
+        !goalHooks.some((h) => h.id === hook["hookId"] && h.type === kind)
+      )
+        return deny;
+      if (kind !== "pre_agent") {
+        if (owner.turnId !== turnId || state.activeTurn?.nativeTurnId !== turnId || owner.waiting)
+          return deny;
+        const live = yield* owner.client.sessionRead({
+          sessionId: owner.sessionId,
+          history: null,
+          turns: { limit: 10 },
+        });
+        if (
+          live.runtimeGeneration !== owner.generation ||
+          live.state.session.id !== owner.sessionId ||
+          !live.state.turns?.some(
+            (t) => t.id === turnId && t.sessionId === owner.sessionId && t.status === "in_progress",
+          ) ||
+          state.deferredTerminals.has(turnId) ||
+          attached.closing
+        )
+          return deny;
+        const { goal } = live.state.session;
+        const finalReport =
+          kind === "pre_llm" &&
+          goal?.goalId === owner.goal.goalId &&
+          goal.objectiveRevision === owner.goal.objectiveRevision &&
+          goal.objective === owner.goal.objective &&
+          (goal.status === "complete" || goal.status === "blocked");
+        return chain === owner &&
+          !owner.stopping &&
+          owner.turnId === turnId &&
+          !owner.waiting &&
+          (sameGoal(owner.goal, goal) || finalReport)
+          ? { decision: "allow" }
+          : deny;
+      }
+      if (!matchesGoalPrompt(hook["input"], owner.goal)) return deny;
+      const previous = owner.waiting;
+      if (state.activeTurn || (owner.turnId && !previous) || state.observedTurns.has(turnId))
+        return deny;
+      const snapshot = yield* owner.client.sessionRead({
+        sessionId: owner.sessionId,
+        history: { limit: 100 },
+        turns: { limit: 10 },
+      });
+      const native = snapshot.state;
+      const turn = native.turns?.find((t) => t.id === turnId);
+      if (
+        !turn ||
+        snapshot.runtimeGeneration !== owner.generation ||
+        native.session.id !== owner.sessionId ||
+        native.activeCallbacks?.length !== 0 ||
+        !ownsGoalTurn(native, turnId, owner.goal)
+      )
+        return deny;
+      if (previous) {
+        const turns = yield* owner.client.sessionTurnsList(owner.sessionId);
+        const predecessor = turns.items.filter((t) => t.id === owner.turnId);
+        if (
+          predecessor.length !== 1 ||
+          predecessor[0]?.sessionId !== owner.sessionId ||
+          predecessor[0].status !== "completed"
+        )
+          return deny;
+      }
+      if (
+        chain !== owner ||
+        owner.stopping ||
+        owner.waiting !== previous ||
+        state.activeTurn ||
+        state.callbackByRequest.size ||
+        attached.closing
+      )
+        return deny;
+      if (previous)
+        owner.run = { ...owner.run, providerTurnOrdinal: owner.run.providerTurnOrdinal + 1 };
+      delete owner.waiting;
+      owner.turnId = turnId;
+      state.startingRun = owner.run;
+      state.startingInput = owner.input;
+      yield* onNotification("turn/started", { sessionId: owner.sessionId, turn });
+      if (chain !== owner || owner.stopping || state.startingRun) return deny;
+      yield* Deferred.succeed(owner.admitted, undefined);
+      return {
+        decision: "allow",
+        ...(!previous && owner.context.trim() ? { additionalContext: owner.context } : {}),
+      };
+    });
+
+    const openConnection = Effect.fn("VibeAdapter.openConnection")(function* (interactive = false) {
       const scope = yield* Scope.fork(sessionScope);
-      const client = yield* spawnClient().pipe(
+      const { client, canInspectStoredSession } = yield* spawnClient(interactive).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.onError(() => Scope.close(scope, Exit.void)),
       );
       const connection: VibeConnection = {
+        interactive,
+        canInspectStoredSession,
         client,
         scope,
         closing: false,
@@ -1274,6 +1682,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       );
       yield* client.handleUnknownServerRequest((method, params) =>
         Effect.suspend(() => {
+          if (method === "hooks/invoke")
+            return handleGoalHook(connection, params).pipe(
+              Effect.timeout("7 seconds"),
+              Effect.orElseSucceed(() => ({ decision: "deny" })),
+            );
           if (acceptsEvents()) {
             return onServerRequest(
               client,
@@ -1322,9 +1735,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       yield* Scope.close(retiring.scope, Exit.void);
     });
 
-    const replaceConnection = Effect.fn("VibeAdapter.replaceConnection")(function* () {
+    const replaceConnection = Effect.fn("VibeAdapter.replaceConnection")(function* (
+      interactive = false,
+    ) {
       const old = connection;
-      connection = yield* openConnection();
+      connection = yield* openConnection(interactive);
       yield* retireConnection(old);
     });
 
@@ -1568,13 +1983,36 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const nativeId = ensureInput.forceNewNativeThread
         ? undefined
         : (ensureInput.existingProviderThread?.nativeThreadRef?.nativeId ?? undefined);
+      if (nativeId && !connection.interactive && !connection.attachedSessionId && !state.thread) {
+        // A crash can leave a native activation newer than T3's persisted thread projection.
+        const stored = connection.canInspectStoredSession
+          ? yield* connection.client
+              .sessionRead({ sessionId: nativeId, history: { limit: 500 }, turns: { limit: 10 } })
+              .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError))
+          : undefined;
+        if (stored && stored.state.session.id !== nativeId)
+          return yield* adapterError("Vibe returned another session.");
+        const goal = stored ? stored.state.session.goal : ensureInput.existingProviderThread?.goal;
+        if (
+          goal &&
+          (!stored ||
+            goal.status === "active" ||
+            stored.state.turns?.some(
+              (t) =>
+                t.status === "in_progress" ||
+                (stored.state.session.goal &&
+                  goalTurnNotice(stored.state, t.id, stored.state.session.goal.goalId)),
+            ))
+        )
+          yield* replaceConnection(true);
+      }
       const mcpSession = yield* mcpSessions.read(ensureInput.threadId);
       // No `worktree`: T3 already owns the checkout, so Vibe runs in place at `cwd`. Vibe
       // rejects `worktree` on resume, and `existing` fails outside linked worktrees.
       const agentConfig = {
         mcpServers: vibeMcpServers(mcpSession),
         cwd: threadCwd,
-        headless: true,
+        headless: !connection.interactive,
         trustWorkspace: false,
         ...agent,
       };
@@ -1599,7 +2037,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               "thinking",
             ),
           });
-      const started = yield* open.pipe(
+      let started = yield* open.pipe(
         Effect.timeoutOrElse({
           duration: "30 seconds",
           orElse: () =>
@@ -1675,6 +2113,47 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }),
       );
       const nativeThreadId = started.state.session.id;
+      attached.pristine = nativeId === undefined;
+      const resumedGoal = started.state.session.goal;
+      const leftover = started.state.turns?.find((t) => t.status === "in_progress");
+      if (
+        nativeId &&
+        resumedGoal &&
+        leftover &&
+        started.state.session.id === nativeId &&
+        started.runtimeGeneration &&
+        ownsGoalTurn(started.state, leftover.id, resumedGoal) &&
+        !chain
+      ) {
+        // Only stop a positively identified goal continuation, never all work on cold resume.
+        yield* attached.client
+          .turnInterrupt({ sessionId: nativeId, expectedTurnId: leftover.id })
+          .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+        const confirmed = yield* attached.client
+          .sessionRead({ sessionId: nativeId, history: { limit: 500 }, turns: { limit: 500 } })
+          .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+        if (
+          confirmed.runtimeGeneration !== started.runtimeGeneration ||
+          confirmed.state.session.id !== nativeId ||
+          confirmed.state.activeCallbacks?.length !== 0 ||
+          !confirmed.state.turns?.some((t) => t.id === leftover.id && t.status === "interrupted")
+        ) {
+          return yield* unconfirmed(
+            "Vibe could not confirm interruption of the previous goal turn.",
+          );
+        }
+        started = confirmed;
+      }
+      if (
+        resumedGoal &&
+        leftover &&
+        started.state.turns?.some((t) => t.status === "in_progress") &&
+        attached.interactive
+      ) {
+        return yield* unconfirmed(
+          "Vibe could not identify the unfinished turn in the goal session.",
+        );
+      }
       const sameNativeSession = nativeThreadId === sessionIdOf();
       // A same-session resume can settle the tracked turn even if adoption fails.
       attached.unreconciledSessionId = nativeId && sameNativeSession ? nativeThreadId : undefined;
@@ -1774,6 +2253,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }),
         providerInstanceId: options.instanceId,
         providerSessionId,
+        ...(nativeState.session.goal !== undefined
+          ? {
+              goal: nativeState.session.goal
+                ? providerGoalFromVibe(nativeState.session.goal)
+                : null,
+            }
+          : {}),
         appThreadId: ensureInput.threadId,
         nativeThreadRef: nativeRef(nativeThreadId),
         status: state.activeTurn ? "active" : "idle",
@@ -1873,6 +2359,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     ) =>
       Effect.suspend(() => {
         if (ensureInput.runtimePolicy.interactionMode === "plan") return planModeUnsupported();
+        if (chain && state.thread) {
+          if (
+            !ensureInput.forceNewNativeThread &&
+            ensureInput.existingProviderThread?.id === state.thread.id
+          )
+            return Effect.succeed(state.thread);
+          return Effect.fail(adapterError("Stop the active Vibe goal before changing sessions."));
+        }
         const adoption: ThreadAdoption = { notifications: [] };
         state.adoptingThread = adoption.notifications;
         return ensureNativeThread(ensureInput, adoption).pipe(
@@ -1938,6 +2432,99 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const ensureThread: ProviderAdapter.ProviderAdapterSessionRuntime["ensureThread"] = (input) =>
       turnInputLock.withPermits(1)(adoptThread(input));
 
+    const completeGoalControlTurn = Effect.fnUntraced(function* (
+      turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+      reply: string | null,
+      status: "completed" | "interrupted" = "completed",
+    ) {
+      const now = yield* DateTime.now;
+      const nativeId = `goal-command:${turnInput.attemptId}`;
+      const providerTurn = {
+        id: idAllocator.derive.providerTurn({ driver: VIBE_PROVIDER, nativeTurnId: nativeId }),
+        providerThreadId: turnInput.providerThread.id,
+        nodeId: turnInput.rootNodeId,
+        runAttemptId: turnInput.attemptId,
+        nativeTurnRef: null,
+        ordinal: turnInput.providerTurnOrdinal,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      } satisfies OrchestrationV2ProviderTurn;
+      yield* emit({
+        type: "provider_turn.updated",
+        driver: VIBE_PROVIDER,
+        threadId: turnInput.threadId,
+        providerTurn,
+      });
+      if (reply !== null) {
+        const itemIdentity = {
+          driver: VIBE_PROVIDER,
+          providerThreadId: turnInput.providerThread.id,
+          nativeItemId: nativeId,
+        };
+        const messageId = idAllocator.derive.messageFromProviderItem(itemIdentity);
+        yield* emit({
+          type: "message.updated",
+          driver: VIBE_PROVIDER,
+          message: {
+            id: messageId,
+            threadId: turnInput.threadId,
+            runId: turnInput.runId,
+            nodeId: turnInput.rootNodeId,
+            role: "assistant",
+            createdBy: "agent",
+            creationSource: "provider",
+            text: reply,
+            attachments: [],
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        yield* emit({
+          type: "turn_item.updated",
+          driver: VIBE_PROVIDER,
+          turnItem: {
+            id: idAllocator.derive.turnItemFromProviderItem(itemIdentity),
+            threadId: turnInput.threadId,
+            runId: turnInput.runId,
+            nodeId: turnInput.rootNodeId,
+            providerThreadId: turnInput.providerThread.id,
+            providerTurnId: providerTurn.id,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId,
+            text: reply,
+            textOmitted: true,
+            streaming: false,
+          },
+        });
+      }
+      yield* emit({
+        type: "provider_turn.updated",
+        driver: VIBE_PROVIDER,
+        threadId: turnInput.threadId,
+        providerTurn: { ...providerTurn, status, completedAt: now },
+      });
+      yield* emit({
+        type: "turn.terminal",
+        driver: VIBE_PROVIDER,
+        providerThreadId: turnInput.providerThread.id,
+        providerTurnId: providerTurn.id,
+        runOrdinal: turnInput.runOrdinal,
+        status,
+        failure: null,
+        threadDisposition: "reusable",
+      });
+    });
+
     const prepareTurnMessage = Effect.fn("VibeAdapter.prepareTurnMessage")(function* (
       text: string,
       attachments: ReadonlyArray<ChatAttachment>,
@@ -1959,16 +2546,48 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       "VibeAdapter.startTurn",
     )(function* (turnInput) {
       if (turnInput.runtimePolicy.interactionMode === "plan") return yield* planModeUnsupported();
+      const continuation = turnInput.resume || turnInput.restartContinuationOfRunId !== undefined;
+      const command = continuation ? null : parseGoalCommand(turnInput.message);
+      if (chain)
+        return yield* adapterError("Stop the active Vibe goal before starting another turn.");
+      const interactive = command !== null;
+      const switchMode = interactive !== connection.interactive;
+      const fresh =
+        connection.pristine === true && state.observedTurns.size === 0 && state.entries.size === 0;
+      if (switchMode) {
+        if (state.activeTurn || state.startingRun || state.callbackByRequest.size || hasLiveChild())
+          return yield* adapterError("Wait for Vibe to finish before changing the goal.");
+        if (!interactive && connection.attachedSessionId) {
+          const current = yield* connection.client
+            .sessionRead({
+              sessionId: connection.attachedSessionId,
+              history: null,
+              turns: { limit: 10 },
+            })
+            .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          if (
+            current.state.session.id !== connection.attachedSessionId ||
+            current.state.session.goal?.status === "active" ||
+            current.state.activeCallbacks?.length !== 0 ||
+            !current.state.turns ||
+            current.state.turns.some((t) => t.status === "in_progress")
+          )
+            return yield* adapterError(
+              "Pause or clear the current Vibe goal before sending another message.",
+            );
+        }
+        yield* replaceConnection(interactive);
+      }
       if (connection.attachedSessionId === undefined) {
         yield* adoptThread({
           threadId: turnInput.threadId,
-          existingProviderThread: turnInput.providerThread,
+          existingProviderThread: state.thread ?? turnInput.providerThread,
+          ...(switchMode && fresh ? { forceNewNativeThread: true } : {}),
           runtimePolicy: turnInput.runtimePolicy,
           modelSelection: turnInput.modelSelection,
         });
       }
       const adopted = state.activeTurn;
-      const continuation = turnInput.resume || turnInput.restartContinuationOfRunId !== undefined;
       if (continuation && adopted && !adopted.run && !state.startingRun) {
         // Vibe resumes an interrupted turn when its session reopens; the continuation takes it over.
         state.activeTurn = undefined;
@@ -2045,7 +2664,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         runtimePolicy: turnInput.runtimePolicy,
       });
       const promptText = t3OrchestrationPrompt({
-        prompt: message.text,
+        prompt: command ? "" : message.text,
         hasT3Mcp: mcpSession !== undefined,
         hasDeviceTools,
         hasBrowserTools,
@@ -2063,6 +2682,119 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         providerTurnOrdinal: turnInput.providerTurnOrdinal,
         model: modelAlias,
       } satisfies RunIdentity;
+      if (command) {
+        const snapshot = yield* connection.client
+          .sessionRead({ sessionId: nativeSessionId, history: null, turns: { limit: 10 } })
+          .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+        const { session, turns, activeCallbacks, turnQueue } = snapshot.state;
+        const generation = snapshot.runtimeGeneration;
+        if (
+          !generation ||
+          session.id !== nativeSessionId ||
+          !session.capabilities?.supportsGoals ||
+          !connection.interactive
+        )
+          return yield* adapterError("The attached Vibe session cannot run native goals.");
+        const current = session.goal ?? null;
+        yield* projectGoal(current);
+        if (command.type === "show" || (!current && command.type !== "set")) {
+          return yield* completeGoalControlTurn(
+            turnInput,
+            current ? describeProviderGoal(providerGoalFromVibe(current)) : "No goal is set.",
+          );
+        }
+        if (
+          activeCallbacks?.length !== 0 ||
+          !turns ||
+          turns.some((t) => t.status === "in_progress") ||
+          state.callbackByRequest.size ||
+          hasLiveChild()
+        )
+          return yield* adapterError(
+            "Wait for Vibe to settle the current turn before changing its goal.",
+          );
+        if (command.type === "clear" && current) {
+          const result = yield* connection.client
+            .goalClear({
+              sessionId: nativeSessionId,
+              expectedGoalId: current.goalId,
+              idempotencyKey: "clear-" + turnInput.attemptId,
+            })
+            .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          if (!result.cleared) return yield* adapterError("Vibe did not clear the current goal.");
+          yield* projectGoal(null);
+          return yield* completeGoalControlTurn(turnInput, null);
+        }
+        if (command.type === "pause" && current?.status !== "active")
+          return yield* completeGoalControlTurn(turnInput, null);
+        if (
+          command.type !== "pause" &&
+          (session.loops?.length !== 0 || turnQueue?.items.length !== 0 || turnQueue.paused)
+        )
+          return yield* adapterError(
+            "Finish queued work and remove scheduled Vibe loops before starting a goal.",
+          );
+        const gate = yield* Deferred.make<void>();
+        activating = gate;
+        const release = Effect.suspend(() => {
+          if (activating === gate) activating = undefined;
+          return Deferred.succeed(gate, undefined);
+        });
+        const { goal } = yield* connection.client
+          .goalSet({
+            sessionId: nativeSessionId,
+            ...(current
+              ? { expectedGoalId: current.goalId, expectedRevision: current.revision }
+              : {}),
+            ...(command.type === "set"
+              ? { objective: command.objective, replace: current !== null }
+              : {}),
+            idempotencyKey: "goal-" + turnInput.attemptId,
+            status: command.type === "pause" ? "paused" : "active",
+          })
+          .pipe(
+            Effect.timeout("10 seconds"),
+            Effect.mapError(protocolError),
+            Effect.onError(() => release),
+          );
+        if (goal.status !== "active" || connection.attachedSessionId !== nativeSessionId) {
+          yield* release;
+          if (connection.attachedSessionId !== nativeSessionId)
+            return yield* unconfirmed("Vibe changed sessions while setting the goal.");
+          yield* projectGoal(goal);
+          return yield* completeGoalControlTurn(
+            turnInput,
+            describeProviderGoal(providerGoalFromVibe(goal)),
+          );
+        }
+        const owner: GoalChain = {
+          sessionId: nativeSessionId,
+          client: connection.client,
+          generation,
+          goal,
+          context: promptText,
+          input: turnInput,
+          run: startingRun,
+          admitted: yield* Deferred.make<void>(),
+          stopping: false,
+        };
+        chain = owner;
+        yield* release;
+        yield* projectGoal(goal);
+        yield* Deferred.await(owner.admitted).pipe(
+          Effect.timeoutOrElse({
+            duration: "12 seconds",
+            orElse: () => Effect.fail(adapterError("Vibe did not confirm the first goal turn.")),
+          }),
+          Effect.onError(() =>
+            Effect.gen(function* () {
+              yield* pauseOwned(owner);
+              if (chain === owner) chain = undefined;
+            }),
+          ),
+        );
+        return;
+      }
       state.startingRun = startingRun;
       state.startingInput = turnInput;
       const startingConnection = connection;
@@ -2392,7 +3124,25 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         });
       }
       const activeTurn = state.activeTurn;
-      if (activeTurn && activeTurn.providerTurn.id !== interruptInput.providerTurnId) {
+      const owner = chain;
+      const stoppingSameRun =
+        owner !== undefined &&
+        [...state.observedTurns.values()].some(
+          ({ turn, run }) =>
+            turn.id === interruptInput.providerTurnId &&
+            run?.runId === owner.run.runId &&
+            run.runAttemptId === owner.run.runAttemptId,
+        );
+      if (owner?.waiting && stoppingSameRun) {
+        yield* pauseOwned(owner);
+        yield* finishWaiting(owner, "interrupted");
+        return;
+      }
+      if (
+        activeTurn &&
+        activeTurn.providerTurn.id !== interruptInput.providerTurnId &&
+        !stoppingSameRun
+      ) {
         if (interruptInput.requestRuntimeRestart) return;
         return yield* adapterError("The Vibe turn to stop is no longer active.");
       }
@@ -2434,6 +3184,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         };
         state.recoveredStop = recovered;
       }
+      if (owner && activeTurn && owner.turnId === activeTurn.nativeTurnId) owner.stopping = true;
       const target = activeTurn ?? recovered;
       if (!target) return;
       const timeoutMs = 10_000;
@@ -2534,6 +3285,39 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 decision === "cancel",
               )
             : vibeApprovalResult(decision, responseInput.feedback);
+        if (connection.interactive) {
+          const owner = chain;
+          const turnId = owner?.turnId;
+          if (
+            !owner ||
+            !turnId ||
+            owner.stopping ||
+            owner.waiting ||
+            owner.sessionId !== sessionId ||
+            owner.client !== connection.client ||
+            state.activeTurn?.providerTurn.id !== runtimeRequest.providerTurnId
+          )
+            return yield* adapterError("This Vibe goal request is no longer active.");
+          const fresh = yield* owner.client
+            .sessionRead({ sessionId, history: { limit: 500 }, turns: { limit: 10 } })
+            .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          if (
+            chain !== owner ||
+            owner.stopping ||
+            owner.turnId !== turnId ||
+            owner.waiting ||
+            state.callbackByRequest.get(responseInput.requestId) !== pending ||
+            state.deferredTerminals.has(turnId) ||
+            (pending.turnItem.type === "approval_request" && !pending.turnItem.options) ||
+            fresh.runtimeGeneration !== owner.generation ||
+            fresh.state.session.id !== sessionId ||
+            !ownsGoalTurn(fresh.state, turnId, owner.goal) ||
+            !matchesGoalCallback(fresh.state, pending.delivered, turnId)
+          )
+            return yield* adapterError(
+              "Vibe could not confirm this request still belongs to the active goal.",
+            );
+        }
         pending.responding = true;
         yield* Effect.gen(function* () {
           const closed = yield* connection.client
@@ -2577,6 +3361,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           Effect.ensuring(
             Effect.gen(function* () {
               pending.responding = false;
+              if (pending.closedAt)
+                yield* cancelCallback(responseInput.requestId, pending.closedAt);
               if (state.childSessions.get(sessionId) === false) {
                 yield* cancelCallback(responseInput.requestId, yield* DateTime.now);
               }
@@ -2746,7 +3532,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           const recovery = connectionLost
             ? yield* Effect.scoped(
                 spawnClient().pipe(
-                  Effect.flatMap((client) => readAllHistoryEntries(nativeSessionId, client)),
+                  Effect.flatMap(({ client }) => readAllHistoryEntries(nativeSessionId, client)),
                 ),
               ).pipe(Effect.result)
             : liveRead;
@@ -2848,7 +3634,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       resumeTurn: (resumeInput) => startTurn(ProviderAdapter.resumeTurnInput(resumeInput)),
       steerTurn,
       interruptTurn,
-      hasPendingBackgroundWork: Effect.sync(() => !connection.closing && hasLiveChild()),
+      hasPendingBackgroundWork: Effect.sync(
+        () => !connection.closing && (chain !== undefined || hasLiveChild()),
+      ),
       backgroundTasksEndWithProcess: true,
       respondToRuntimeRequest,
       readThreadSnapshot,

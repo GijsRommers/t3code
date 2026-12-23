@@ -17,6 +17,8 @@ import * as VibeError from "./errors.ts";
 import * as VibeProtocol from "./protocol.ts";
 
 const isRequestError = Schema.is(VibeError.VibeAppServerRequestError);
+const decodePublicGoal = Schema.decodeUnknownSync(VibeClient.PublicGoal);
+const isPublicGoal = Schema.is(VibeClient.PublicGoal);
 
 const makeInMemoryStdio = Effect.fn("makeInMemoryStdio")(function* () {
   const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
@@ -38,6 +40,32 @@ const makeInMemoryStdio = Effect.fn("makeInMemoryStdio")(function* () {
 });
 
 const encoder = new TextEncoder();
+// Serialized with Vibe 3.2.9 PublicGoal/GoalSetResponse.model_dump(mode="json", by_alias=True).
+const goal = {
+  goalId: "goal-1",
+  revision: 2,
+  objectiveRevision: 1,
+  objective: "Fix the tests",
+  status: "active",
+  statusReason: null,
+  tokenBudget: null,
+  tokensUsed: 120,
+  timeUsedSeconds: 3,
+  createdAt: 1000,
+  updatedAt: 2000,
+  cost: {
+    amountUsd: 1.25,
+    isPartial: false,
+    models: [{ model: "mistral-large", amountUsd: 1.25 }],
+  },
+  costBudgetUsd: 2.0,
+};
+const budgetLimitedGoal = {
+  ...goal,
+  status: "budget_limited",
+  statusReason: "user",
+  reachedBudget: "token",
+};
 const serverLine = (input: Queue.Enqueue<Uint8Array>, payload: unknown) =>
   Queue.offer(input, encoder.encode(`${JSON.stringify(payload)}\n`));
 
@@ -148,6 +176,20 @@ const fakeServer = (
               sessionLog: {},
             },
           });
+        case "goal/get":
+          return yield* serverLine(input, {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: { goal: null },
+          });
+        case "goal/set":
+          return yield* serverLine(input, { jsonrpc: "2.0", id: message.id, result: { goal } });
+        case "goal/clear":
+          return yield* serverLine(input, {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: { cleared: true },
+          });
         default:
           yield* serverLine(input, {
             jsonrpc: "2.0",
@@ -160,6 +202,37 @@ const fakeServer = (
   );
 
 describe("VibeAppServerClient over in-memory stdio", () => {
+  it("decodes Vibe 3.2.9 goal fixtures and rejects unknown goal enums", () => {
+    expect(decodePublicGoal(budgetLimitedGoal)).toEqual(budgetLimitedGoal);
+    expect(isPublicGoal({ ...budgetLimitedGoal, statusReason: "unknown" })).toBe(false);
+    expect(isPublicGoal({ ...budgetLimitedGoal, reachedBudget: "unknown" })).toBe(false);
+  });
+
+  it.effect("keeps reading replies while a hook verifies its session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const client = yield* VibeClient.make(stdio);
+        yield* client.handleUnknownServerRequest(() =>
+          client.goalGet({ sessionId: "s1" }).pipe(
+            Effect.map(({ goal }) => ({
+              decision: goal?.status === "active" ? "allow" : "deny",
+            })),
+          ),
+        );
+        yield* serverLine(input, { jsonrpc: "2.0", method: "hooks/invoke", id: 12, params: {} });
+        const read = JSON.parse(yield* Queue.take(output)) as { id: number; method: string };
+        expect(read.method).toBe("goal/get");
+        yield* serverLine(input, { jsonrpc: "2.0", id: read.id, result: { goal: null } });
+        expect(JSON.parse(yield* Queue.take(output))).toEqual({
+          jsonrpc: "2.0",
+          id: 12,
+          result: { decision: "deny" },
+        });
+      }),
+    ),
+  );
+
   it.effect("accepts split replies and releases requests when a frame exceeds the limit", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -295,6 +368,46 @@ describe("VibeAppServerClient over in-memory stdio", () => {
         ).toEqual({
           sessionId: "s1",
           extraInstructions: "Keep decisions",
+        });
+        expect(yield* client.goalGet({ sessionId: "s1" })).toEqual({ goal: null });
+        expect(
+          yield* client.goalSet({
+            sessionId: "s1",
+            idempotencyKey: "goal-set-1",
+            expectedGoalId: "goal-1",
+            expectedRevision: 1,
+            objective: "Fix the tests",
+            status: "active",
+            replace: true,
+            tokenBudget: null,
+            costBudgetUsd: null,
+          }),
+        ).toEqual({ goal });
+        expect(
+          yield* client.goalClear({
+            sessionId: "s1",
+            idempotencyKey: "goal-clear-1",
+            expectedGoalId: "goal-1",
+          }),
+        ).toEqual({ cleared: true });
+        expect(seenRequests.find((request) => request.method === "goal/get")?.params).toEqual({
+          sessionId: "s1",
+        });
+        expect(seenRequests.find((request) => request.method === "goal/set")?.params).toEqual({
+          sessionId: "s1",
+          idempotencyKey: "goal-set-1",
+          expectedGoalId: "goal-1",
+          expectedRevision: 1,
+          objective: "Fix the tests",
+          status: "active",
+          replace: true,
+          tokenBudget: null,
+          costBudgetUsd: null,
+        });
+        expect(seenRequests.find((request) => request.method === "goal/clear")?.params).toEqual({
+          sessionId: "s1",
+          idempotencyKey: "goal-clear-1",
+          expectedGoalId: "goal-1",
         });
         expect(yield* client.voiceTranscribeStart({ sessionId: "s1", language: "en" })).toEqual({
           ok: true,

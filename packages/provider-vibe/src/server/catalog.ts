@@ -18,6 +18,15 @@ import * as VibeError from "@t3tools/vibe-app-server/errors";
 import type { VibeSettings } from "../settings.ts";
 import { withVibeAppServerClient } from "./appServerSupport.ts";
 
+export const VIBE_BUILTIN_COMMANDS = [
+  COMPACT_SLASH_COMMAND,
+  {
+    name: "goal",
+    description: "Set a goal for Vibe to work toward",
+    input: { hint: "Objective, or pause, resume, clear" },
+  },
+] as const satisfies ReadonlyArray<ServerProviderSlashCommand>;
+
 const CATALOG_DISCOVERY_TIMEOUT_MS = 30_000;
 
 /**
@@ -48,7 +57,7 @@ const isReservedCommandName = (rawName: string): boolean => {
 export function vibeSlashCommandsFromSkills(
   skills: ReadonlyArray<SkillSummary>,
 ): ReadonlyArray<ServerProviderSlashCommand> {
-  const commands: ServerProviderSlashCommand[] = [COMPACT_SLASH_COMMAND];
+  const commands: ServerProviderSlashCommand[] = [...VIBE_BUILTIN_COMMANDS];
   const seen = new Set<string>();
   for (const skill of skills) {
     // Vibe's invocation resolver skips disabled and agent-only skills; offering

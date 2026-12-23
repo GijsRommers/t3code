@@ -126,6 +126,7 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
   function* (
     options: VibeAppServerProtocolOptions,
   ): Effect.fn.Return<VibeAppServerProtocol, never, Scope.Scope> {
+    const scope = yield* Effect.scope;
     const pending = new Map<
       string | number,
       Deferred.Deferred<unknown, VibeError.VibeAppServerError>
@@ -178,6 +179,7 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
       yield* options.processExit.pipe(Effect.flatMap(failTermination), Effect.forkScoped);
     }
 
+    let activeHooks = 0;
     const dispatch = (
       message: JsonRpcMessage,
     ): Effect.Effect<void, VibeError.VibeAppServerError> => {
@@ -201,7 +203,7 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
       }
       if (isJsonRpcRequest(message)) {
         if (terminated) return Effect.void;
-        return options.onRequest(message).pipe(
+        const respond = options.onRequest(message).pipe(
           Effect.map((result): Record<string, unknown> => ({
             result: result === undefined ? {} : result,
           })),
@@ -218,6 +220,20 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
           Effect.flatMap((response) =>
             enqueueOutgoing({ jsonrpc: "2.0", id: message.id, ...response }),
           ),
+        );
+        // Lifecycle hooks can make nested RPCs. Keep callback delivery and notifications ordered.
+        if (message.method !== "hooks/invoke") return respond;
+        if (activeHooks >= 8)
+          return enqueueOutgoing({ jsonrpc: "2.0", id: message.id, result: { decision: "deny" } });
+        activeHooks++;
+        return respond.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              activeHooks--;
+            }),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+          Effect.asVoid,
         );
       }
       if (isJsonRpcNotification(message)) {

@@ -56,6 +56,47 @@ describe("vibeSlashCommandsFromSkills", () => {
       ]),
     ).toEqual([COMPACT_SLASH_COMMAND, { name: "demo" }, { name: "other" }]);
   });
+
+  it.each([
+    ["loop", "Vibe skips skill resolution for a leading /loop prompt"],
+    ["LOOP", "the loop check is case-insensitive"],
+    ["goal", "T3 parses /goal messages as goal commands"],
+    ["Goal", "reserved case-insensitively"],
+    ["usage-limits", "the composer opens the usage panel instead of sending"],
+    ["Usage-Limits", "reserved case-insensitively"],
+    ["compact", "T3 runs its own compaction for /compact"],
+    ["COMPACT", "reserved case-insensitively"],
+    ["clear", "the composer arms a fresh session for /clear"],
+    ["fork", "the composer forks for /fork"],
+    ["side", "the composer opens a side chat for /side"],
+    ["btw", "the composer opens a side chat for /btw"],
+  ])("reserves %s: %s", (name) => {
+    expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([COMPACT_SLASH_COMMAND]);
+  });
+
+  it.each([
+    "vibe:loop",
+    "vibe:goal",
+    "vibe:usage-limits",
+    "vibe:compact",
+    "plugin:side",
+    "plugin:clear",
+  ])("keeps the namespaced variant %s, which collides with no interception", (name) => {
+    expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
+      COMPACT_SLASH_COMMAND,
+      { name },
+    ]);
+  });
+
+  it.each(["clearly", "forked", "sidebar", "loop-de-loop", "goals", "compactly"])(
+    "does not over-reserve the near-miss %s",
+    (name) => {
+      expect(vibeSlashCommandsFromSkills([skill({ name })])).toEqual([
+        COMPACT_SLASH_COMMAND,
+        { name },
+      ]);
+    },
+  );
 });
 
 describe("readVibeWorkspaceSlashCommands", () => {

@@ -1,10 +1,17 @@
 import type { ServerProviderSlashCommand } from "@t3tools/contracts/server";
+import { IDLE_COMPACTION_TEXT, parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import {
   COMPACT_SLASH_COMMAND,
   resolveProviderProbeTimeoutMs,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  isClearComposerCommand,
+  isForkComposerCommand,
+  parseSideChatCommand,
+} from "@t3tools/shared/composerTrigger";
+import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import type { SkillSummary, VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
 
@@ -12,6 +19,25 @@ import type { VibeSettings } from "../settings.ts";
 import { withVibeAppServerClient } from "./appServerSupport.ts";
 
 const CATALOG_DISCOVERY_TIMEOUT_MS = 30_000;
+
+/**
+ * Names a pick must not use: T3 intercepts these messages itself and Vibe's
+ * /loop prompt skips skill resolution, so the pick would never invoke the
+ * skill. Derived from the canonical parsers, case-insensitively; namespaced
+ * names like vibe:compact collide with nothing and stay advertised.
+ */
+const isReservedCommandName = (rawName: string): boolean => {
+  const text = `/${rawName.trim().toLowerCase()}`;
+  return (
+    isClearComposerCommand(text) ||
+    isForkComposerCommand(text) ||
+    parseSideChatCommand(text) !== null ||
+    isUsageLimitsCommand(text) ||
+    text === IDLE_COMPACTION_TEXT ||
+    parseGoalCommand({ text }) !== null ||
+    text.split(/\s+/u)[0] === "/loop"
+  );
+};
 
 /**
  * User-invocable skills map to slash commands: T3 inserts `/name ` on a pick and
@@ -23,7 +49,7 @@ export function vibeSlashCommandsFromSkills(
   skills: ReadonlyArray<SkillSummary>,
 ): ReadonlyArray<ServerProviderSlashCommand> {
   const commands: ServerProviderSlashCommand[] = [COMPACT_SLASH_COMMAND];
-  const seen = new Set<string>([COMPACT_SLASH_COMMAND.name]);
+  const seen = new Set<string>();
   for (const skill of skills) {
     // Vibe's invocation resolver skips disabled and agent-only skills; offering
     // them as commands would advertise picks that invoke nothing.
@@ -31,7 +57,7 @@ export function vibeSlashCommandsFromSkills(
     const name = skill.name.trim();
     if (name.length === 0) continue;
     const key = name.toLowerCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key) || isReservedCommandName(name)) continue;
     seen.add(key);
     const description = skill.description?.trim();
     commands.push({ name, ...(description ? { description } : {}) });

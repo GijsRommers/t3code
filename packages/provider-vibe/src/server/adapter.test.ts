@@ -253,7 +253,12 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     cwd: null,
   });
 
+  const rescans: string[] = [];
   const adapter = yield* makeVibeAdapter({
+    onWorkspaceRescan: (cwd) =>
+      Effect.sync(() => {
+        rescans.push(cwd);
+      }),
     instanceId,
     settings: decodeSettings({}),
     environment: {},
@@ -341,6 +346,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     },
   });
   return {
+    rescans,
     runtime,
     providerThread,
     threadId,
@@ -397,6 +403,23 @@ const rollbackToFirstTurn = (
 const describeVibe = it.layer(layerTest, { buildPerTest: true });
 
 describeVibe("Vibe adapter against an in-memory app-server", (it) => {
+  it.effect("rescans only the attached workspace when runtime commands change", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const vibe = yield* openFakeVibe();
+      const update = (skills: unknown, sessionId = "native-session") =>
+        vibe.notify("runtime/updated", { sessionId, runtime: { skills } });
+      yield* update([{ name: "review" }]);
+      yield* update([], "other-session");
+      yield* update([{ name: "review", prompt: "new prompt" }]);
+      yield* update([{ name: "review", enabled: false }]);
+      yield* update([]);
+      yield* update([{}]);
+      yield* vibe.turnStarted("after-updates");
+      expect(vibe.rescans).toEqual([host.paths.cwd, host.paths.cwd]);
+    }),
+  );
+
   it.effect("offers a Vibe prompt suggestion after a completed human turn", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe(

@@ -22,6 +22,7 @@ import {
   vibeCallback,
   vibeQuestionResult,
 } from "./callbacks.ts";
+import { vibeSlashCommandsFromSkills } from "./catalog.ts";
 import type { VibeSettings } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -90,6 +91,7 @@ export interface VibeAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: VibeSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly onWorkspaceRescan?: (cwd: string) => Effect.Effect<void>;
   readonly onSessionAttached?: (
     client: VibeClient,
     getSessionId: () => string | undefined,
@@ -97,6 +99,7 @@ export interface VibeAdapterOptions {
   readonly onSessionAuthenticationRequired?: Effect.Effect<void>;
 }
 
+const decodeRuntimeSkills = Schema.decodeUnknownOption(Schema.Array(VibeAppServer.SkillSummary));
 const decodeNativeSessionState = Schema.decodeUnknownOption(VibeAppServer.PublicSessionState);
 const MAX_SETTLED_HISTORY_ENTRIES = 512;
 
@@ -599,6 +602,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       agentFeedback: "off",
     };
 
+    let workspaceCwd: string | undefined;
+    let lastCommands: ReturnType<typeof vibeSlashCommandsFromSkills> | undefined;
     const sessionIdOf = () => state.thread?.nativeThreadRef?.nativeId ?? undefined;
     const historyReloads = new Map<string, { revision: number }>();
     const historyReloadLock = yield* Semaphore.make(1);
@@ -797,6 +802,23 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const record = asRecord(params) ?? {};
       const notificationSessionId = nonEmpty(record["sessionId"]);
       const currentSessionId = sessionIdOf();
+      if (method === "runtime/updated") {
+        if (
+          !workspaceCwd ||
+          !options.onWorkspaceRescan ||
+          !currentSessionId ||
+          notificationSessionId !== currentSessionId
+        )
+          return;
+        const skills = decodeRuntimeSkills(asRecord(record["runtime"])?.["skills"]);
+        if (Option.isNone(skills)) return;
+        const commands = vibeSlashCommandsFromSkills(skills.value);
+        if (!Equal.equals(lastCommands, commands)) {
+          lastCommands = commands;
+          yield* options.onWorkspaceRescan(workspaceCwd);
+        }
+        return;
+      }
       if (method === "session/compacted") {
         yield* applyCompactionHandoff(record);
         return;
@@ -1809,6 +1831,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         previousSnapshotEntries.set(entryId, state.entries.get(entryId));
         rememberHistoryEntry(entryId, entry, watermark);
       }
+      if (!sameNativeSession || workspaceCwd !== threadCwd) lastCommands = undefined;
+      workspaceCwd = fileToolCwd === undefined ? undefined : threadCwd;
       state.thread = thread;
       yield* emit({
         type: "provider_thread.updated",

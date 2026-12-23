@@ -6,6 +6,9 @@ import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Path from "effect/Path";
+import type * as Cause from "effect/Cause";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -46,6 +49,7 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import { VIBE_PROVIDER, resolveVibeInstanceEnvironment } from "./appServerSupport.ts";
+import { discoverVibeWorkspaceSlashCommands } from "./catalog.ts";
 import { vibeUsageReader, type VibeUsageEnv } from "./usage.ts";
 import { makeVibeVoiceTranscription } from "./voiceTranscription.ts";
 
@@ -124,6 +128,8 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     );
 
     const account = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+    const rescans = yield* Queue.unbounded<string, Cause.Done>();
+    yield* Effect.addFinalizer(() => Queue.end(rescans));
     const providerScope = yield* Effect.scope;
     const attachedSessions = new Map<VibeAppServerClient, () => string | undefined>();
     const accountReadLock = yield* Semaphore.make(1);
@@ -207,6 +213,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           instanceId,
           settings: effectiveConfig,
           environment: processEnv,
+          onWorkspaceRescan: (cwd) => Queue.offer(rescans, cwd).pipe(Effect.asVoid),
           onSessionAuthenticationRequired: Ref.set(account, {
             auth: { status: "unauthenticated", type: "vibe", label: "Vibe" },
             usageLimits: undefined,
@@ -254,6 +261,31 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           }
         }),
       },
+      workspaceRescans: Stream.fromQueue(rescans),
+      snapshotForCwd: (workspaceCwd) =>
+        !effectiveConfig.enabled
+          ? snapshot.getSnapshot
+          : Effect.all([
+              snapshot.getSnapshot,
+              discoverVibeWorkspaceSlashCommands(effectiveConfig, processEnv, workspaceCwd).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderDriverError({
+                      driver: DRIVER_KIND,
+                      instanceId,
+                      detail: "Failed to discover Vibe workspace skills.",
+                      cause,
+                    }),
+                ),
+              ),
+            ]).pipe(
+              Effect.map(([machineSnapshot, slashCommands]) => ({
+                ...machineSnapshot,
+                slashCommands,
+                slashCommandsPending: false,
+              })),
+            ),
       orchestrationAdapter,
       textGeneration,
       voiceTranscription: yield* makeVibeVoiceTranscription({

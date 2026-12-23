@@ -2,25 +2,26 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  ChatAttachmentId,
   CheckpointId,
   ContextHandoffId,
   EnvironmentId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
   RunId,
   RunAttemptId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
-  type OrchestrationV2ProviderTurn,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";

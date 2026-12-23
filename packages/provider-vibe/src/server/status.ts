@@ -1,9 +1,6 @@
-import {
-  type ModelCapabilities,
-  type ServerProviderAuth,
-  type ServerProviderModel,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import type { ModelCapabilities } from "@t3tools/contracts/model";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProviderAuth, ServerProviderModel } from "@t3tools/contracts/server";
 import { DEFAULT_VIBE_LOCAL_MODEL_ID, type VibeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";

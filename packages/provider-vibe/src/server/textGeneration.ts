@@ -3,7 +3,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import type { VibeSettings } from "../settings.ts";
 

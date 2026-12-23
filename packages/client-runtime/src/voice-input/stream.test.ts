@@ -1,6 +1,9 @@
-import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
+import {
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  type SpeechStreamEvent,
+} from "@t3tools/contracts/speech";
 import { expect, it, vi } from "vite-plus/test";
-import { ProviderInstanceId, type SpeechStreamEvent } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { openProviderSpeechStream, openSpeechStream } from "./stream.ts";
 
 class TestSocket extends EventTarget {

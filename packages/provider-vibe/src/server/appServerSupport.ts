@@ -1,12 +1,12 @@
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/attachmentPrompt";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
-  type ChatAttachment,
   type ProviderInstanceEnvironment,
   ProviderDriverKind,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   DEFAULT_VIBE_LOCAL_MODEL_ID,
   vibeModelEnvironmentVariableKey,

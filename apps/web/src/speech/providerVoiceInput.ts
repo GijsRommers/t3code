@@ -8,11 +8,8 @@ import {
   type VoiceInputFailure,
   type VoiceTranscriptionOptions,
 } from "@t3tools/client-runtime/voice-input";
-import type {
-  ProviderInstanceId,
-  SpeechStreamText,
-  SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { SpeechStreamText, SpeechTranscriptionOptions } from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";

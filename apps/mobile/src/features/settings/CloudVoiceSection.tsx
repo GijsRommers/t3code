@@ -10,9 +10,14 @@ import {
   configuredSecretSources,
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
+import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
 import {
-  AuthProvidersManageScope,
-  AuthSettingsWriteScope,
+  isSecretReference,
+  type SettingsSecretValue,
+} from "@t3tools/contracts/settingsSecretValue";
+import {
   CLOUD_SPEECH_LABELS,
   DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
   MISTRAL_TRANSCRIPTION_MODELS,
@@ -21,14 +26,10 @@ import {
   CloudSpeechApiKey,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   type CloudSpeechModelId,
-  isSecretReference,
   type CloudSpeechModel,
-  type SecretProviderId,
-  type SettingsSecretValue,
-  type VoiceTranscriptionDestination,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type ReactNode, useState } from "react";
 import { ScrollView, TextInput, View } from "react-native";
 import { Sheet } from "../../components/ui/Sheet";

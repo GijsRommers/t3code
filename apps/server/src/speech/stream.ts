@@ -1,13 +1,13 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  AuthOrchestrationOperateScope,
   PROVIDER_DICTATION_LIMIT_MS,
   SPEECH_STREAM_PATH,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   SpeechStreamCommand,
   SPEECH_MAX_OPTIONS_BYTES,
-  type ProviderInstanceId,
   type SpeechStreamEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import {
   ProviderVoiceTranscriptionError,
   type ProviderVoiceTranscriptionStream,
@@ -21,7 +21,9 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Socket from "effect/socket/Socket";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";

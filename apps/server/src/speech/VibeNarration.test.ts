@@ -225,19 +225,23 @@ it.effect("closes the worker and reports a safe error when cancellation fails", 
   }),
 );
 
-it.effect("cancels and closes an abandoned active job after its expiry", () =>
+it.effect("tears down an expired job even when the worker never answers cancel", () =>
   Effect.gen(function* () {
     const closed = yield* Deferred.make<void>();
+    const interrupted = yield* Deferred.make<void>();
     let cancelCalls = 0;
     const cancel = Effect.sync(() => {
       cancelCalls++;
-    });
+    }).pipe(Effect.andThen(Effect.never));
     const narration: ProviderVoiceNarration = {
       catalog: () => Effect.succeed(catalog),
       start: () =>
         Effect.gen(function* () {
           yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
-          return { events: Stream.never, cancel };
+          return {
+            events: Stream.never.pipe(Stream.ensuring(Deferred.succeed(interrupted, undefined))),
+            cancel,
+          };
         }),
     };
     yield* Effect.gen(function* () {
@@ -245,8 +249,45 @@ it.effect("cancels and closes an abandoned active job after its expiry", () =>
       const token = yield* service.start(instanceId, request);
       yield* TestClock.adjust("5 minutes");
       expect(cancelCalls).toBe(1);
+      expect(yield* Deferred.isDone(closed)).toBe(false);
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Deferred.isDone(interrupted)).toBe(true);
       expect(yield* Deferred.isDone(closed)).toBe(true);
       expect(yield* service.status(token, 4)).toEqual({ state: "done", revision: 4 });
+    }).pipe(Effect.provide(withNarration(narration)));
+  }),
+);
+
+it.effect("reports a stalled worker and closes it despite ongoing status requests", () =>
+  Effect.gen(function* () {
+    const closed = yield* Deferred.make<void>();
+    const events = yield* Queue.unbounded<ProviderVoiceNarrationEvent>();
+    const narration: ProviderVoiceNarration = {
+      catalog: () => Effect.succeed(catalog),
+      start: () =>
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
+          return { events: Stream.fromQueue(events), cancel: Effect.void };
+        }),
+    };
+    yield* Effect.gen(function* () {
+      const service = yield* VibeNarration.VibeNarrationStreams;
+      const token = yield* service.start(instanceId, request);
+      yield* TestClock.adjust("1 minute");
+      yield* Queue.offer(events, { type: "prep" });
+      expect(yield* service.status(token, 0)).toEqual({ state: "active", revision: 1 });
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* service.status(token, 0)).toEqual({ state: "active", revision: 1 });
+      yield* TestClock.adjust("299 seconds");
+      expect(yield* Deferred.isDone(closed)).toBe(false);
+      const waiting = yield* Effect.forkChild(service.status(token, 1));
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(waiting)).toEqual({
+        state: "error",
+        revision: 2,
+        error: "Vibe could not narrate on the selected environment. Try again later.",
+      });
+      expect(yield* Deferred.isDone(closed)).toBe(true);
     }).pipe(Effect.provide(withNarration(narration)));
   }),
 );

@@ -48,7 +48,7 @@ type Job = {
   readonly progress: SubscriptionRef.SubscriptionRef<NarrationProgress>;
   readonly scope: Scope.Closeable;
   fiber?: Fiber.Fiber<void, never>;
-  cancel?: Effect.Effect<void, ProviderVoiceNarrationError>;
+  cancel?: Effect.Effect<void, SpeechSynthesisError>;
   idle: number;
   cancelRequested: boolean;
 };
@@ -150,9 +150,12 @@ const make = Effect.gen(function* () {
     )
       return yield* expire(token, job);
     jobs.delete(token);
-    if (current.state === "active" && job.cancel) yield* job.cancel.pipe(Effect.ignore);
-    if (job.fiber) yield* Fiber.interrupt(job.fiber);
-    yield* closeScope(job);
+    const cancel = current.state === "active" && job.cancel ? job.cancel : Effect.void;
+    yield* cancel.pipe(
+      Effect.ignore,
+      Effect.ensuring(job.fiber ? Fiber.interrupt(job.fiber) : Effect.void),
+      Effect.ensuring(closeScope(job)),
+    );
   });
 
   const start = Effect.fn("VibeNarrationStreams.start")(function* (
@@ -179,9 +182,11 @@ const make = Effect.gen(function* () {
           ...(request.voice ? { voice: request.voice } : {}),
         })
         .pipe(Effect.provideService(Scope.Scope, jobScope), Effect.mapError(asSpeechError));
-      job.cancel = stream.cancel;
+      job.cancel = stream.cancel.pipe(Effect.timeout("5 seconds"), Effect.mapError(asSpeechError));
       jobs.set(token, job);
       job.fiber = yield* stream.events.pipe(
+        // Status polls keep the token alive even if the worker never sends a terminal event.
+        Stream.timeoutOrElse({ duration: "10 minutes", orElse: () => Stream.empty }),
         Stream.runForEach((event) => {
           if (event.type === "prep") return publish(job, "active");
           if (event.type === "done") return publish(job, "done");
@@ -241,8 +246,7 @@ const make = Effect.gen(function* () {
     if (current.state !== "active") return;
     job.cancelRequested = true;
     return yield* Effect.gen(function* () {
-      if (job.cancel)
-        yield* job.cancel.pipe(Effect.timeout("5 seconds"), Effect.mapError(asSpeechError));
+      if (job.cancel) yield* job.cancel;
       yield* publish(job, "done");
     }).pipe(
       Effect.onExit((exit) =>

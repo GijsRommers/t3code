@@ -18,26 +18,22 @@ import {
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { AuthFilesystemReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceShortcutMode } from "@t3tools/contracts/settings";
 import {
-  AuthFilesystemReadScope,
-  AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
   DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
-  isMistralTranscriptionModel,
-  MISTRAL_TRANSCRIPTION_MODELS,
   CloudSpeechProvider,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
-  type EnvironmentId,
   type EnvironmentSpeechModel,
   type EnvironmentSpeechStatus,
-  type ProjectId,
   type SpeechAcceleration,
   type SpeechBenchmarkTier,
   type SpeechCustomWords,
   type SpeechModelUnloadTimeout,
-  type VoiceShortcutMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as Option from "effect/Option";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
@@ -111,6 +107,7 @@ import {
   useVoiceTranscriptionDestination,
 } from "../../speech/useEnvironmentSpeechInput";
 import { ComposerSpeechControls } from "../chat/ComposerSpeechButton";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { SpeechProviderIcon as CloudSpeechLogo } from "./SpeechProviderIcon";
 import { TraitsPicker } from "../chat/TraitsPicker";
@@ -133,7 +130,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
-import { CloudVoiceConfiguration, OpenRouterDictationModel } from "./CloudVoiceConfiguration";
+import { CloudVoiceConfiguration, CloudDictationModel } from "./CloudVoiceConfiguration";
 import {
   ModelBenchmarks,
   orderSpeechLanguages,
@@ -1672,6 +1669,14 @@ export function VoiceSettingsPanel() {
                         <LaptopIcon aria-hidden className="size-4" />
                       ) : destination.cloudProvider ? (
                         <CloudSpeechLogo provider={destination.cloudProvider} />
+                      ) : chosenNativeProvider ? (
+                        <ProviderInstanceIcon
+                          driverKind={chosenNativeProvider.driver}
+                          displayName={
+                            chosenNativeProvider.displayName ?? chosenNativeProvider.driver
+                          }
+                          iconClassName="size-4"
+                        />
                       ) : destination.providerInstanceId ? (
                         <AudioLinesIcon aria-hidden className="size-4" />
                       ) : destination.environmentId ||
@@ -1748,7 +1753,11 @@ export function VoiceSettingsPanel() {
                           aria-label={gt`${{ provider: provider.displayName ?? "Provider" }} via ${{ environment: environment.label }}`}
                         >
                           <span className="flex items-center gap-2">
-                            <AudioLinesIcon aria-hidden className="size-4" />
+                            <ProviderInstanceIcon
+                              driverKind={provider.driver}
+                              displayName={provider.displayName ?? provider.driver}
+                              iconClassName="size-4"
+                            />
                             {provider.displayName ?? <T>Provider</T>}
                           </span>
                         </SelectItem>
@@ -1842,67 +1851,33 @@ export function VoiceSettingsPanel() {
             close={() => setPendingCloud(null)}
           />
         )}
-        {destination.cloudProvider === "mistral" && destination.environmentId && (
-          <SettingsRow
-            title={gt({ context: "speech-to-text model setting" })`Model`}
-            devicePreference
-            control={
-              <Select
-                value={destination.cloudModel ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL}
-                onValueChange={(model) => {
-                  if (
-                    destination.environmentId &&
-                    isMistralTranscriptionModel(model) &&
-                    model !== destination.cloudModel
-                  )
-                    chooseAudioDestination({
-                      kind: "cloud",
-                      provider: "mistral",
-                      environmentId: destination.environmentId,
-                      model,
-                    });
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label={gt({ context: "speech-to-text model setting" })`Model`}
-                >
-                  <SelectValue>
-                    {
-                      MISTRAL_TRANSCRIPTION_MODELS.find(
-                        (item) =>
-                          item.id ===
-                          (destination.cloudModel ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL),
-                      )?.name
+        {(destination.cloudProvider === "mistral" || destination.cloudProvider === "openrouter") &&
+          destination.environmentId && (
+            <SettingsRow
+              title={gt({ context: "speech-to-text model setting" })`Model`}
+              devicePreference
+              description={
+                destination.cloudProvider === "openrouter"
+                  ? gt`The OpenRouter model that transcribes your dictation.`
+                  : null
+              }
+              control={
+                <div className="w-64 max-w-full">
+                  <CloudDictationModel
+                    key={destination.cloudProvider}
+                    provider={destination.cloudProvider}
+                    environmentId={destination.environmentId}
+                    model={
+                      destination.cloudModel ??
+                      (destination.cloudProvider === "mistral"
+                        ? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL
+                        : DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL)
                     }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end">
-                  {MISTRAL_TRANSCRIPTION_MODELS.map((item) => (
-                    <SelectItem key={item.id} value={item.id}>
-                      {item.name}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
-        )}
-        {destination.cloudProvider === "openrouter" && destination.environmentId && (
-          <SettingsRow
-            title={gt({ context: "speech-to-text model setting" })`Model`}
-            devicePreference
-            description={gt`The OpenRouter model that transcribes your dictation.`}
-            control={
-              <div className="w-64 max-w-full">
-                <OpenRouterDictationModel
-                  environmentId={destination.environmentId}
-                  model={destination.cloudModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL}
-                />
-              </div>
-            }
-          />
-        )}
+                  />
+                </div>
+              }
+            />
+          )}
         {prepared ? (
           <SpeechModelSummaryRow
             prepared={prepared}

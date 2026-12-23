@@ -84,6 +84,7 @@ import {
   CloudSpeechModelId,
   MistralTranscriptionModel,
   CloudSpeechModels,
+  MistralSpeechModels,
   CloudSpeechProvider,
   OpenRouterSignIn,
   OpenRouterSignInCode,
@@ -989,6 +990,13 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
   )
   // OpenRouter's redirect carries no credential; the one-time state of a started sign-in is the proof.
   .add(HttpApiEndpoint.get("openRouterCallback", "/api/voice/cloud/openrouter/callback"))
+  .add(
+    HttpApiEndpoint.get("mistralModels", "/api/voice/cloud/mistral/models", {
+      headers: OptionalBearerHeaders,
+      success: MistralSpeechModels,
+      error: [...EnvironmentScopedOperationErrors, CloudSpeechError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
   .add(
     // Public catalog; carries no credential and no audio.
     HttpApiEndpoint.get("cloudModels", "/api/voice/cloud/openrouter/models", {

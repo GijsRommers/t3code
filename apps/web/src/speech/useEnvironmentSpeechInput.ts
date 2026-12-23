@@ -3,6 +3,7 @@ import {
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
   cloudVoiceModel,
+  mistralRealtimeModel,
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
@@ -16,19 +17,19 @@ import type {
   EnvironmentPresentation as BaseEnvironmentPresentation,
   PreparedConnection,
 } from "@t3tools/client-runtime/connection";
-import { AuthOrchestrationOperateScope, CLOUD_SPEECH_LABELS } from "@t3tools/contracts";
-import type {
-  EnvironmentId,
-  EnvironmentSpeechModel,
-  EnvironmentSpeechStatus,
-  ProjectId,
-  SpeechBenchmarkTier,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  CLOUD_SPEECH_LABELS,
+  type EnvironmentSpeechModel,
+  type EnvironmentSpeechStatus,
+  type SpeechBenchmarkTier,
+} from "@t3tools/contracts/speech";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { chooseSetupSpeechModel, encodeSpeechWav } from "@t3tools/shared/speech";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { useMessages, msg, useGT } from "gt-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -129,8 +130,8 @@ type HookInput = {
   readonly offerSetup?: boolean | undefined;
   /** The editor shows a first-use model download beside its mic, so setup skips the dialog. */
   readonly inlineSetup?: boolean | undefined;
-  /** False for editors that do not show live text, sparing them its updates and the stream's partial text. */
-  readonly readsActivity?: boolean | undefined;
+  /** A separate reader keeps realtime transcript updates out of the editor render. */
+  readonly readsActivity?: boolean | "separate" | undefined;
   readonly allowDraftEdits?: boolean;
   /** True for editors that draw the microphone level from this hook; each level re-renders them. */
   readonly readsLevel?: boolean | undefined;
@@ -295,7 +296,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;
   const preview = useVoiceInputSessionActivity(
-    input.readsActivity === false ? null : session,
+    (input.readsActivity ?? true) === true ? session : null,
     input.ownerKey,
     selectPreview,
   );
@@ -332,6 +333,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const latestSetupRef = useRef(setup);
   const latest = {
     input,
+    realtime: cloudProvider === "mistral" && Boolean(mistralRealtimeModel(cloudModel)),
     cleanupPrepared,
     session,
     destinationSession,
@@ -446,7 +448,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         clientSettings: getClientSettings(),
         cleanup: current.input.cleanup !== false,
         cleanupPrepared: current.cleanupPrepared,
-        partialText: current.input.readsActivity !== false,
+        partialText:
+          current.input.readsActivity === "separate"
+            ? current.realtime
+            : current.input.readsActivity !== false,
       };
     };
     // Once this editor shows another draft, its environment and cleanup must not see this one.

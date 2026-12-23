@@ -6,8 +6,10 @@ import { File } from "expo-file-system";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useCallback, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
-import { Effect } from "effect";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { makeMutable } from "react-native-reanimated";
 
 import {
@@ -166,8 +168,60 @@ export const voiceInputAtom = Atom.make((get) => {
       return preferredMicrophoneInput(inputs, order);
     },
   });
+  let live: InstanceType<typeof AudioModule.AudioStream> | null = null;
+  let liveStart: Promise<void> | undefined;
+  let liveSample = { durationMillis: 0, metering: -160 };
   const session: VoiceInputSession = new VoiceInputSession({
-    recorder,
+    recorder: {
+      get uri() {
+        return live ? null : recorder.uri;
+      },
+      async prepareToRecordAsync(signal, feedPcm) {
+        if (!feedPcm) return recorder.prepareToRecordAsync(signal);
+        const capture = new AudioModule.AudioStream({
+          sampleRate: 16000,
+          channels: 1,
+          encoding: "int16",
+        });
+        live = capture;
+        liveSample = { durationMillis: 0, metering: -160 };
+        capture.addListener("audioStreamBuffer", ({ data, sampleRate, channels }) => {
+          if (signal?.aborted || live !== capture) return;
+          if (sampleRate !== 16000 || channels !== 1) {
+            void session.controller.interruptRecording();
+            return;
+          }
+          const samples = new Int16Array(data);
+          let peak = 1;
+          for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+          liveSample = {
+            durationMillis: liveSample.durationMillis + data.byteLength / 32,
+            metering: 20 * Math.log10(peak / 32768),
+          };
+          feedPcm(new Uint8Array(data));
+        });
+      },
+      record() {
+        if (!live) return recorder.record();
+        const capture = live;
+        liveStart = capture.start();
+        void liveStart.catch(() => {
+          if (live === capture) void session.controller.interruptRecording();
+        });
+      },
+      async stop() {
+        if (!live) return recorder.stop();
+        const capture = live;
+        try {
+          await liveStart;
+          capture.stop();
+        } finally {
+          live = null;
+          liveStart = undefined;
+          capture.release();
+        }
+      },
+    },
     recordingDurationMillis: () => recorder.getStatus()?.durationMillis,
     canStart: (rawAudio) =>
       rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
@@ -211,6 +265,7 @@ export const voiceInputAtom = Atom.make((get) => {
     },
     deleteRecording: (uri) => new File(uri).delete(),
     sampleRecording: () => {
+      if (live) return liveSample;
       const status = recorder.getStatus();
       return status?.isRecording
         ? { durationMillis: status.durationMillis, metering: status.metering }

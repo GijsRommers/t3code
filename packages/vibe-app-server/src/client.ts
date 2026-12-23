@@ -185,6 +185,21 @@ const ModelWriteResult = Schema.Struct({
   failures: Schema.optional(Schema.Array(Schema.String)),
 });
 
+/**
+ * One entry of `skills/list`. The wire carries more fields (`prompt`, `scope`,
+ * `path`, ...); `path` is only populated by `skills/installed`, never by this
+ * list, so catalog consumers cannot read a skill's file from it.
+ */
+export const SkillSummary = Schema.Struct({
+  name: Schema.String,
+  description: Schema.optional(Schema.String),
+  /** Protocol defaults both to true; an absent field keeps the default. */
+  userInvocable: Schema.optional(Schema.Boolean),
+  enabled: Schema.optional(Schema.Boolean),
+});
+export type SkillSummary = typeof SkillSummary.Type;
+const SkillsListResult = Schema.Struct({ skills: Schema.Array(SkillSummary) });
+
 const SuggestPromptResult = Schema.Struct({
   text: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -300,6 +315,11 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       ),
     configRead: () =>
       Effect.map(typed("config/read", ConfigReadResult, {}), ({ config }) => config),
+    skillsList: (input: {
+      cwd?: string | undefined;
+      trustWorkspace?: boolean | undefined;
+      sessionId?: string | undefined;
+    }) => Effect.map(typed("skills/list", SkillsListResult, input), ({ skills }) => skills),
     configModelWrite: (input: {
       sessionId: string;
       modelAlias?: string | undefined;

@@ -1,9 +1,9 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_READ_ALOUD_SETTINGS,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -182,13 +182,24 @@ it("uses a provider's saved key without writing it, and turns dictation off", as
 it("defaults an existing Mistral grant to Small 3.1 and saves a model change on this device", async () => {
   chooseAudioDestination({ kind: "cloud", environmentId: id, provider: "mistral" });
   await withVoicePanel(
-    () => null,
+    (url) =>
+      url.pathname === "/api/voice/cloud/mistral/models"
+        ? Promise.resolve(
+            Response.json({
+              models: [
+                { id: "voxtral-small-transcribe-3-1", name: "Voxtral Small 3.1" },
+                { id: "realtime:new-live-model", name: "Voxtral Realtime" },
+              ],
+            }),
+          )
+        : null,
     async (screen) => {
       const selector = screen.getByRole("combobox", { name: "Model", exact: true });
-      await expect.element(selector).toHaveTextContent("Voxtral Small 3.1");
+      await expect.element(selector).toHaveValue("Voxtral Small 3.1");
       await selector.click();
-      await page.getByRole("option", { name: "Voxtral Mini 3.0", exact: true }).click();
-      await expect.element(selector).toHaveTextContent("Voxtral Mini 3.0");
+      await expect.element(page.getByRole("option", { name: "Voxtral Realtime" })).toBeVisible();
+      await page.getByRole("option", { name: "Voxtral Realtime" }).click();
+      await expect.element(selector).toHaveValue("Voxtral Realtime");
     },
   );
 });

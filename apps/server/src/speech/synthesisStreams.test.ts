@@ -5,7 +5,7 @@ import {
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
   SpeechSynthesisError,
   type SpeechSynthesisRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -51,6 +51,8 @@ const withSource = (
       Layer.succeed(
         CloudSpeech.CloudSpeech,
         CloudSpeech.CloudSpeech.of({
+          mistralModels: Effect.succeed({ models: [] }),
+          startMistral: () => Effect.die("unexpected Mistral stream"),
           synthesisModels: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
           stream: () => source,
           configured: () =>

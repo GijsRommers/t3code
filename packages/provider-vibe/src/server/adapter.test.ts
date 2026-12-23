@@ -2,25 +2,26 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  ChatAttachmentId,
   CheckpointId,
   ContextHandoffId,
   EnvironmentId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
   RunId,
   RunAttemptId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
-  type OrchestrationV2ProviderTurn,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -29,6 +30,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import type { VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import * as Cause from "effect/Cause";
@@ -251,7 +253,12 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     cwd: null,
   });
 
+  const rescans: string[] = [];
   const adapter = yield* makeVibeAdapter({
+    onWorkspaceRescan: (cwd) =>
+      Effect.sync(() => {
+        rescans.push(cwd);
+      }),
     instanceId,
     settings: decodeSettings({}),
     environment: {},
@@ -339,6 +346,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     },
   });
   return {
+    rescans,
     runtime,
     providerThread,
     threadId,
@@ -636,6 +644,23 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       expect(
         vibe.seenRequests.some(({ method }) => method === "turn/start" || method === "goal/set"),
       ).toBe(false);
+    }),
+  );
+
+  it.effect("rescans only the attached workspace when runtime commands change", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const vibe = yield* openFakeVibe();
+      const update = (skills: unknown, sessionId = "native-session") =>
+        vibe.notify("runtime/updated", { sessionId, runtime: { skills } });
+      yield* update([{ name: "review" }]);
+      yield* update([], "other-session");
+      yield* update([{ name: "review", prompt: "new prompt" }]);
+      yield* update([{ name: "review", enabled: false }]);
+      yield* update([]);
+      yield* update([{}]);
+      yield* vibe.turnStarted("after-updates");
+      expect(vibe.rescans).toEqual([host.paths.cwd, host.paths.cwd]);
     }),
   );
 
@@ -1156,6 +1181,352 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         expect(legacy.usageLimits?.credentialFingerprint).toBeUndefined();
         expect(legacy.usageLimits?.windows).toMatchObject([{ usedPercent: 25 }]);
       }),
+  );
+
+  it.effect("keeps the account fingerprint when identity/read outlasts two seconds", () =>
+    Effect.gen(function* () {
+      const identityStarted = yield* Deferred.make<void>();
+      const client = {
+        accountRead: () =>
+          Effect.succeed({
+            status: "ready",
+            plan: { kind: "chat", name: "Pro" },
+            budget: { usagePercentage: 25 },
+          }),
+        identityRead: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(identityStarted, undefined);
+            yield* Effect.sleep("3 seconds");
+            return {
+              id: "mistral-user-id",
+              workspace: { id: "workspace-one" },
+              organization: null,
+            };
+          }),
+      } as unknown as VibeAppServerClient;
+      const read = yield* readVibeAccountStatus(client, "native-session").pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.await(identityStarted);
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("1 seconds");
+      const status = yield* Fiber.join(read);
+      expect(status.usageLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(status.usageLimits?.windows).toMatchObject([{ usedPercent: 25 }]);
+    }),
+  );
+
+  it.effect("fails the whole account sample when identity/read outlasts the cap", () =>
+    Effect.gen(function* () {
+      const identityStarted = yield* Deferred.make<void>();
+      const client = {
+        accountRead: () =>
+          Effect.succeed({
+            status: "ready",
+            plan: { kind: "chat", name: "Pro" },
+            budget: { usagePercentage: 25 },
+          }),
+        identityRead: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(identityStarted, undefined);
+            yield* Effect.sleep("11 seconds");
+            return {
+              id: "mistral-user-id",
+              workspace: { id: "workspace-one" },
+              organization: null,
+            };
+          }),
+      } as unknown as VibeAppServerClient;
+      const read = yield* readVibeAccountStatus(client, "native-session").pipe(
+        Effect.exit,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.await(identityStarted);
+      yield* TestClock.adjust("10 seconds");
+      const exit = yield* Fiber.join(read);
+      expect(exit._tag).toBe("Failure");
+      if (exit._tag === "Failure") {
+        expect(Cause.isTimeoutError(Cause.squash(exit.cause))).toBe(true);
+      }
+    }),
+  );
+
+  it.effect(
+    "publishes no sample when a probe identity/read outlasts the cap with an empty cache",
+    () =>
+      Effect.gen(function* () {
+        const { withSpawner, takeRequest } = yield* fakeVibeProcess((method) => {
+          if (method === "account/read") {
+            return { result: { account: { status: "ready", budget: { usagePercentage: 99 } } } };
+          }
+          if (method === "identity/read") return { noReply: true };
+          if (method === "config/read") return { result: { config: {} } };
+          return undefined;
+        });
+        const settings = decodeSettings({ enabled: true });
+        const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+        const probe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          withSpawner,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* takeRequest("identity/read");
+        yield* TestClock.adjust("10 seconds");
+        const draft = yield* Fiber.join(probe);
+        expect(draft.usageLimits).toBeUndefined();
+        expect(draft.auth.status).toBe("unknown");
+        expect(yield* Ref.get(cache)).toBeUndefined();
+      }),
+  );
+
+  it.effect(
+    "retains the prior fingerprint and windows when a probe identity/read outlasts the cap",
+    () =>
+      Effect.gen(function* () {
+        const reply = (method: string): FakeReply | undefined => {
+          if (method === "account/read") {
+            return { result: { account: { status: "ready", budget: { usagePercentage: 12 } } } };
+          }
+          if (method === "identity/read") return { result: { identity: { id: "vibe-test-user" } } };
+          if (method === "config/read") return { result: { config: {} } };
+          return undefined;
+        };
+        const settings = decodeSettings({ enabled: true });
+        const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+        const warmHarness = yield* fakeVibeProcess(reply);
+        const warm = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          warmHarness.withSpawner,
+        );
+        const warmLimits = warm.usageLimits;
+        expect(warmLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+        expect(warmLimits?.windows[0]?.usedPercent).toBe(12);
+        const cachedBefore = yield* Ref.get(cache);
+
+        const hungHarness = yield* fakeVibeProcess((method) => {
+          if (method === "identity/read") return { noReply: true };
+          return reply(method);
+        });
+        const probe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          hungHarness.withSpawner,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* hungHarness.takeRequest("identity/read");
+        yield* TestClock.adjust("10 seconds");
+        const draft = yield* Fiber.join(probe);
+        expect(draft.usageLimits).toEqual(warmLimits);
+        expect(draft.usageLimits?.credentialFingerprint).toBe(warmLimits?.credentialFingerprint);
+        expect(draft.usageLimits?.windows[0]?.usedPercent).toBe(12);
+        expect(yield* Ref.get(cache)).toEqual(cachedBefore);
+      }),
+  );
+
+  it.effect("drops the sample when the probe outer budget expires and retains prior state", () =>
+    Effect.gen(function* () {
+      const reply = (method: string): FakeReply | undefined => {
+        if (method === "account/read") {
+          return { result: { account: { status: "ready", budget: { usagePercentage: 12 } } } };
+        }
+        if (method === "identity/read") return { result: { identity: { id: "vibe-test-user" } } };
+        if (method === "config/read") return { result: { config: {} } };
+        return undefined;
+      };
+      const settings = decodeSettings({ enabled: true });
+      const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+      const warmHarness = yield* fakeVibeProcess(reply);
+      const warm = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+        warmHarness.withSpawner,
+      );
+      const warmLimits = warm.usageLimits;
+      expect(warmLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+      const hungHarness = yield* fakeVibeProcess((method) => {
+        if (method === "account/read") return { noReply: true };
+        return reply(method);
+      });
+      const probe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+        hungHarness.withSpawner,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* hungHarness.takeRequest("account/read");
+      yield* TestClock.adjust("20 seconds");
+      const draft = yield* Fiber.join(probe);
+      expect(draft.usageLimits).toEqual(warmLimits);
+      expect(draft.usageLimits?.credentialFingerprint).toBe(warmLimits?.credentialFingerprint);
+
+      const emptyCache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+      const emptyHarness = yield* fakeVibeProcess((method) => {
+        if (method === "account/read") return { noReply: true };
+        return reply(method);
+      });
+      const emptyProbe = yield* checkVibeProviderStatus(
+        settings,
+        {},
+        process.cwd(),
+        emptyCache,
+      ).pipe(emptyHarness.withSpawner, Effect.forkScoped({ startImmediately: true }));
+      yield* emptyHarness.takeRequest("account/read");
+      yield* TestClock.adjust("20 seconds");
+      const emptyDraft = yield* Fiber.join(emptyProbe);
+      expect(emptyDraft.usageLimits).toBeUndefined();
+      expect(yield* Ref.get(emptyCache)).toBeUndefined();
+    }),
+  );
+
+  it.effect(
+    "uses the new account fingerprint after a switch and never mixes a stale fingerprint with new usage",
+    () =>
+      Effect.gen(function* () {
+        let accountId = "user-a";
+        let usage = 10;
+        let identityHangs = false;
+        const reply = (method: string): FakeReply | undefined => {
+          if (method === "account/read") {
+            return { result: { account: { status: "ready", budget: { usagePercentage: usage } } } };
+          }
+          if (method === "identity/read") {
+            return identityHangs ? { noReply: true } : { result: { identity: { id: accountId } } };
+          }
+          if (method === "config/read") return { result: { config: {} } };
+          return undefined;
+        };
+        const settings = decodeSettings({ enabled: true });
+        const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+
+        const fastHarness = yield* fakeVibeProcess(reply);
+        const draftA = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          fastHarness.withSpawner,
+        );
+        const fingerprintA = draftA.usageLimits?.credentialFingerprint;
+        expect(fingerprintA).toMatch(/^[a-f0-9]{64}$/);
+        expect(draftA.usageLimits?.windows[0]?.usedPercent).toBe(10);
+
+        accountId = "user-b";
+        usage = 20;
+        const draftB = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          fastHarness.withSpawner,
+        );
+        const fingerprintB = draftB.usageLimits?.credentialFingerprint;
+        expect(fingerprintB).toMatch(/^[a-f0-9]{64}$/);
+        expect(fingerprintB).not.toBe(fingerprintA);
+        expect(draftB.usageLimits?.windows[0]?.usedPercent).toBe(20);
+
+        accountId = "user-a";
+        usage = 30;
+        const draftA2 = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          fastHarness.withSpawner,
+        );
+        expect(draftA2.usageLimits?.credentialFingerprint).toBe(fingerprintA);
+        expect(draftA2.usageLimits?.windows[0]?.usedPercent).toBe(30);
+        const cachedA = yield* Ref.get(cache);
+
+        const slowHarness = yield* fakeVibeProcess((method) => {
+          if (method === "identity/read") return { noReply: true };
+          return reply(method);
+        });
+        accountId = "user-b";
+        usage = 40;
+        identityHangs = true;
+        const slowProbe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          slowHarness.withSpawner,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* slowHarness.takeRequest("identity/read");
+        yield* TestClock.adjust("10 seconds");
+        const slowDraft = yield* Fiber.join(slowProbe);
+        expect(slowDraft.usageLimits).toEqual(cachedA?.usageLimits);
+        expect(slowDraft.usageLimits?.credentialFingerprint).toBe(fingerprintA);
+        expect(yield* Ref.get(cache)).toEqual(cachedA);
+
+        const recoveryHarness = yield* fakeVibeProcess(reply);
+        identityHangs = false;
+        const recovered = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
+          recoveryHarness.withSpawner,
+        );
+        expect(recovered.usageLimits?.credentialFingerprint).toBe(fingerprintB);
+        expect(recovered.usageLimits?.credentialFingerprint).not.toBe(fingerprintA);
+        expect(recovered.usageLimits?.windows[0]?.usedPercent).toBe(40);
+      }),
+  );
+
+  it.effect(
+    "drops a live read that outlasts the outer five-second budget and retains prior state",
+    () =>
+      Effect.gen(function* () {
+        let identityHangs = false;
+        let usage = 25;
+        const accountReads: unknown[] = [];
+        const { withSpawner } = yield* fakeVibeProcess((method, params) => {
+          if (method === "account/read") {
+            accountReads.push(params["sessionId"]);
+            return { result: { account: { status: "ready", budget: { usagePercentage: usage } } } };
+          }
+          if (method === "identity/read") {
+            return identityHangs
+              ? { noReply: true }
+              : { result: { identity: { id: "vibe-test-user" } } };
+          }
+          if (method === "config/read") return { result: { config: {} } };
+          return undefined;
+        });
+        const instanceId = ProviderInstanceId.make("vibe");
+        const threadId = ThreadId.make("vibe-thread");
+        const modelSelection = { instanceId, model: "mistral-large" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: null,
+        });
+        const { snapshot, orchestrationAdapter } = yield* VibeDriver.create({
+          instanceId,
+          displayName: undefined,
+          enabled: true,
+          environment: [],
+          config: decodeSettings({ binaryPath: "test-vibe-app-server" }),
+        }).pipe(
+          withSpawner,
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              Effect.succeed(
+                HttpClientResponse.fromWeb(request, new Response(null, { status: 404 })),
+              ),
+            ),
+          ),
+        );
+        // Publish an initial good sample through the probe.
+        yield* snapshot.refresh;
+        const before = yield* snapshot.getSnapshot;
+        const beforeLimits = before.usageLimits;
+        expect(beforeLimits?.windows[0]?.usedPercent).toBe(25);
+        expect(beforeLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+        // Attach a live session so usage refreshes read from it.
+        const runtime = yield* orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("session"),
+          modelSelection,
+          runtimePolicy,
+          promptSuggestions: Effect.succeed(false),
+        });
+        yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+
+        // Hang the live identity read and refresh usage from the attached session: the outer
+        // five-second budget must drop the read and keep the prior fingerprint+windows pair.
+        // readLiveAccount only reads attached sessions, so any account/read in this window is live.
+        identityHangs = true;
+        usage = 40;
+        const readsBefore = accountReads.length;
+        const refresh = yield* snapshot.refreshUsage!().pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        // Two steps cover the attach-time refresh fork holding the account-read lock first.
+        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.join(refresh);
+        expect(accountReads.length).toBeGreaterThan(readsBefore);
+        const after = yield* snapshot.getSnapshot;
+        expect(after.usageLimits?.windows[0]?.usedPercent).toBe(25);
+        expect(after.usageLimits?.credentialFingerprint).toBe(beforeLimits?.credentialFingerprint);
+      }).pipe(Effect.provide(ProviderLatestVersions.layer)),
   );
 
   it.effect("preserves the orchestrator's provider thread id on resume and streamed turns", () =>
@@ -2685,6 +3056,47 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         status: "interrupted",
       });
       expect(vibe.seenRequests.some((request) => request.method === "turn/interrupt")).toBe(false);
+    }),
+  );
+
+  it.effect("renames the native Vibe session when the thread title changes", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      yield* vibe.runtime.applyThreadTitle!({
+        providerThread: vibe.providerThread,
+        title: "Renamed layout fix",
+      });
+      expect(yield* vibe.takeRequest("session/rename")).toEqual({
+        sessionId: "native-session",
+        title: "Renamed layout fix",
+      });
+      yield* vibe.runtime.applyThreadTitle!({
+        providerThread: { ...vibe.providerThread, nativeThreadRef: null },
+        title: "Ignored title",
+      });
+      // Flushes the fake's request log so the absence assertion below is ordered.
+      yield* vibe.runtime.readThreadSnapshot({ providerThread: vibe.providerThread });
+      expect(
+        vibe.seenRequests.filter((request) => request.method === "session/rename"),
+      ).toHaveLength(1);
+    }),
+  );
+
+  it.effect("keeps a rejected native rename from failing the title sync", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) =>
+        method === "session/rename"
+          ? { error: { code: "invalid_params", message: "Session title cannot be empty." } }
+          : undefined,
+      );
+      yield* vibe.runtime.applyThreadTitle!({
+        providerThread: vibe.providerThread,
+        title: "Renamed layout fix",
+      });
+      expect(yield* vibe.takeRequest("session/rename")).toEqual({
+        sessionId: "native-session",
+        title: "Renamed layout fix",
+      });
     }),
   );
 });

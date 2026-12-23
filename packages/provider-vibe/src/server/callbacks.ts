@@ -1,10 +1,10 @@
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import type {
-  OrchestrationV2UserInputQuestion,
   ProviderApprovalDecision,
   ProviderApprovalOption,
   ProviderRequestKind,
   ProviderUserInputAnswers,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 
 import { asRecord, nonBlank } from "./record.ts";
 

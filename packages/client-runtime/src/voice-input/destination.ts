@@ -1,11 +1,13 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
 import {
-  EnvironmentId,
   type CloudSpeechProvider,
   DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
+  MISTRAL_TRANSCRIPTION_MODELS,
+  type MistralSpeechModels,
   isMistralTranscriptionModel,
-  ProviderInstanceId,
-  VoiceTranscriptionDestination,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
@@ -24,6 +26,24 @@ export function cloudVoiceDestination(
       : null;
   }
   return { kind: "cloud", environmentId, provider };
+}
+
+export function mistralRealtimeModel(model: string | undefined) {
+  return model?.startsWith("realtime:") ? model.slice("realtime:".length) : undefined;
+}
+
+export function mistralModelChoices(
+  catalog: MistralSpeechModels | null | undefined,
+  model?: string,
+) {
+  const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+  const models = catalog?.models ?? MISTRAL_TRANSCRIPTION_MODELS;
+  const unavailable = !models.some((entry) => entry.id === selected);
+  return {
+    selected,
+    models,
+    unavailable: unavailable ? (mistralRealtimeModel(selected) ?? selected) : null,
+  };
 }
 
 export function cloudVoiceModel(cloud: CloudDestination | undefined) {

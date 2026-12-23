@@ -156,7 +156,19 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     }
   }
 
-  override fun prepareRecording(): Promise<String> = Promise.async {
+  override fun readLivePcm(path: String, offset: Double): Promise<ArrayBuffer?> = Promise.async {
+    val file = File(path)
+    val available = (file.length() - offset.toLong()).coerceAtMost(64000L).toInt()
+    if (available < 2) return@async null
+    java.io.RandomAccessFile(file, "r").use { input ->
+      input.seek(offset.toLong())
+      val bytes = ByteArray(available and -2)
+      input.readFully(bytes)
+      ArrayBuffer.copy(ByteBuffer.wrap(bytes))
+    }
+  }
+
+  override fun prepareRecording(streamPcm: Boolean): Promise<String> = Promise.async {
     val activity = currentActivity() ?: throw IllegalStateException("No active Android activity")
     val file = File(activity.cacheDir, "dictation-${UUID.randomUUID()}.pcm")
     preparedFile = file

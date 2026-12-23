@@ -1,13 +1,14 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  AuthOrchestrationOperateScope,
+  CloudSpeechError,
   PROVIDER_DICTATION_LIMIT_MS,
   SPEECH_STREAM_PATH,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   SpeechStreamCommand,
   SPEECH_MAX_OPTIONS_BYTES,
-  type ProviderInstanceId,
   type SpeechStreamEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import {
   ProviderVoiceTranscriptionError,
   type ProviderVoiceTranscriptionStream,
@@ -21,11 +22,14 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Socket from "effect/socket/Socket";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as CloudSpeech from "./CloudSpeech.ts";
 import * as SpeechService from "./SpeechService.ts";
 
 // A recording client streams audio continuously; behind a proxy a vanished
@@ -36,6 +40,7 @@ const SPEECH_SOCKET_IDLE_TIMEOUT = "15 seconds";
 const SPEECH_SOCKET_STALLED_PERIODS = 8;
 
 const decodeCommand = Schema.decodeUnknownEffect(Schema.fromJsonString(SpeechStreamCommand));
+const isCloudSpeechError = Schema.is(CloudSpeechError);
 const isProviderVoiceError = Schema.is(ProviderVoiceTranscriptionError);
 
 export type ProviderSpeechStarter = (input: {
@@ -75,12 +80,18 @@ export function isLocalProviderDictationRequest(
 export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
   socket: Socket.Socket,
   speech: Pick<SpeechService.SpeechService["Service"], "startStream">,
-  options: { readonly startProviderStream?: ProviderSpeechStarter | undefined } = {},
+  options: {
+    readonly startMistral?: CloudSpeech.CloudSpeech["Service"]["startMistral"];
+    readonly startProviderStream?: ProviderSpeechStarter | undefined;
+  } = {},
 ) {
   const scope = yield* Scope.Scope;
   const writer = yield* socket.writer;
   const send = (event: SpeechStreamEvent) => writer.write(JSON.stringify(event));
-  let stream: SpeechService.SpeechStream | undefined;
+  let stream:
+    | SpeechService.SpeechStream
+    | Effect.Success<ReturnType<CloudSpeech.CloudSpeech["Service"]["startMistral"]>>
+    | undefined;
   let providerStream: ProviderVoiceTranscriptionStream | undefined;
   const providerStarted = yield* Deferred.make<void>();
   let ended = false;
@@ -90,7 +101,7 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
     yield* send({ type: "error", message });
     yield* writer.write(new Socket.CloseEvent(1008, "Speech stream ended"));
   });
-  const forwardProviderEvents = (current: ProviderVoiceTranscriptionStream) =>
+  const forwardProviderEvents = (current: Pick<ProviderVoiceTranscriptionStream, "events">) =>
     current.events.pipe(
       Stream.runForEach((event) =>
         Effect.gen(function* () {
@@ -118,6 +129,17 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
         if (Buffer.byteLength(data, "utf8") > SPEECH_MAX_OPTIONS_BYTES)
           return yield* fail("Invalid speech stream command.");
         const command = yield* decodeCommand(data);
+        if (command.type === "mistralStart") {
+          if (stream || providerStream || !options.startMistral)
+            return yield* fail("Invalid speech stream start.");
+          const live = yield* options
+            .startMistral(command.model, command.options, command.partialText)
+            .pipe(Scope.provide(scope));
+          stream = live;
+          yield* send({ type: "ready" });
+          yield* forwardProviderEvents(live);
+          return;
+        }
         if (command.type === "start") {
           if (stream || providerStream) return yield* fail("Speech stream already started.");
           stream = yield* speech
@@ -169,9 +191,11 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
         Effect.logError("live transcription operation failed", { cause }).pipe(
           Effect.andThen(
             fail(
-              isProviderVoiceError(cause)
-                ? cause.detail
-                : "Live transcription failed. Please try recording again.",
+              isCloudSpeechError(cause)
+                ? cause.message
+                : isProviderVoiceError(cause)
+                  ? cause.detail
+                  : "Live transcription failed. Please try recording again.",
             ),
           ),
         ),
@@ -235,6 +259,7 @@ export const speechStreamRouteLayer = Layer.unwrap(
   Effect.gen(function* () {
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const speech = yield* SpeechService.SpeechService;
+    const cloud = yield* CloudSpeech.CloudSpeech;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const config = yield* ServerConfig.ServerConfig;
     return HttpRouter.add(
@@ -278,7 +303,10 @@ export const speechStreamRouteLayer = Layer.unwrap(
           },
         );
         const socket = yield* request.upgrade;
-        yield* runSpeechSocket(socket, speech, { startProviderStream }).pipe(Effect.scoped);
+        yield* runSpeechSocket(socket, speech, {
+          startProviderStream,
+          startMistral: cloud.startMistral,
+        }).pipe(Effect.scoped);
         return HttpServerResponse.empty();
       }),
     );

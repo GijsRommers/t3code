@@ -5,19 +5,16 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import type { openProviderSpeechStream } from "@t3tools/client-runtime/voice-input";
-import {
-  DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type EnvironmentSpeechModel,
-  type ProjectId,
-  type ServerProvider,
-  type SpeechCustomWords,
-  type SpeechPostProcessingOptions,
-  type SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type {
+  EnvironmentSpeechModel,
+  SpeechCustomWords,
+  SpeechPostProcessingOptions,
+  SpeechTranscriptionOptions,
+} from "@t3tools/contracts/speech";
 
 import { act, render, stubGlobal } from "../../test/render";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
@@ -60,7 +57,7 @@ const mocks = vi.hoisted(() => ({
   platforms: [] as string[],
   microphoneRequests: [] as string[],
   transcribeCalls: [] as string[],
-  nativeStarts: [] as Array<{ providerInstanceId: string; language: string }>,
+  nativeStarts: [] as Array<Parameters<typeof openProviderSpeechStream>[0]>,
   nativeFinishes: [] as string[],
   nativeCancels: 0,
   cleanupCalls: [] as string[],
@@ -485,6 +482,9 @@ it("uses declared provider-native dictation on this machine without browser capt
   expect(mocks.voice.state.phase).toBe("recording");
   expect(screen.container.childElementCount).toBe(0);
   expect(mocks.nativeStarts).toMatchObject([{ providerInstanceId: "vibe", language: "auto" }]);
+  await act(() => mocks.nativeStarts[0]!.onText({ committed: "first words", tentative: "" }));
+  await expect.element(screen.getByText("first words")).toBeVisible();
+  expect(mocks.committed).not.toHaveBeenCalled();
   expect(mocks.statusRequests).toEqual([]);
   expect(mocks.microphoneRequests).toEqual([]);
   expect(mocks.platforms).toEqual([]);

@@ -1,27 +1,30 @@
 import {
   NodeId,
-  parseGoalCommand,
-  type OrchestrationV2ProviderGoal,
-  ProviderInstanceId,
   RunId,
   RunAttemptId,
   RuntimeRequestId,
-  type AgentFeedbackMode,
-  type ChatAttachment,
   type ThreadId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderGoal,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import {
   refuseVibeCallback,
   vibeApprovalResult,
   vibeCallback,
   vibeQuestionResult,
 } from "./callbacks.ts";
+import { vibeSlashCommandsFromSkills } from "./catalog.ts";
 import type { VibeSettings } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -98,6 +101,7 @@ export interface VibeAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: VibeSettings;
   readonly environment: NodeJS.ProcessEnv;
+  readonly onWorkspaceRescan?: (cwd: string) => Effect.Effect<void>;
   readonly onSessionAttached?: (
     client: VibeClient,
     getSessionId: () => string | undefined,
@@ -105,6 +109,7 @@ export interface VibeAdapterOptions {
   readonly onSessionAuthenticationRequired?: Effect.Effect<void>;
 }
 
+const decodeRuntimeSkills = Schema.decodeUnknownOption(Schema.Array(VibeAppServer.SkillSummary));
 const decodeNativeSessionState = Schema.decodeUnknownOption(VibeAppServer.PublicSessionState);
 const MAX_SETTLED_HISTORY_ENTRIES = 512;
 
@@ -679,6 +684,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       });
     });
 
+    let workspaceCwd: string | undefined;
+    let lastCommands: ReturnType<typeof vibeSlashCommandsFromSkills> | undefined;
     const sessionIdOf = () => state.thread?.nativeThreadRef?.nativeId ?? undefined;
     const historyReloads = new Map<string, { revision: number }>();
     const historyReloadLock = yield* Semaphore.make(1);
@@ -989,6 +996,23 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const record = asRecord(params) ?? {};
       const notificationSessionId = nonEmpty(record["sessionId"]);
       const currentSessionId = sessionIdOf();
+      if (method === "runtime/updated") {
+        if (
+          !workspaceCwd ||
+          !options.onWorkspaceRescan ||
+          !currentSessionId ||
+          notificationSessionId !== currentSessionId
+        )
+          return;
+        const skills = decodeRuntimeSkills(asRecord(record["runtime"])?.["skills"]);
+        if (Option.isNone(skills)) return;
+        const commands = vibeSlashCommandsFromSkills(skills.value);
+        if (!Equal.equals(lastCommands, commands)) {
+          lastCommands = commands;
+          yield* options.onWorkspaceRescan(workspaceCwd);
+        }
+        return;
+      }
       if (method === "session/compacted") {
         yield* applyCompactionHandoff(record);
         return;
@@ -2293,6 +2317,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         previousSnapshotEntries.set(entryId, state.entries.get(entryId));
         rememberHistoryEntry(entryId, entry, watermark);
       }
+      if (!sameNativeSession || workspaceCwd !== threadCwd) lastCommands = undefined;
+      workspaceCwd = fileToolCwd === undefined ? undefined : threadCwd;
       state.thread = thread;
       yield* emit({
         type: "provider_thread.updated",
@@ -3607,6 +3633,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }),
       );
 
+    const applyThreadTitle: ProviderAdapter.ProviderAdapterSessionRuntime["applyThreadTitle"] =
+      Effect.fn("VibeAdapter.applyThreadTitle")(function* ({ providerThread, title }) {
+        const nativeSessionId = providerThread.nativeThreadRef?.nativeId;
+        if (nativeSessionId == null) return;
+        yield* connection.client
+          .request("session/rename", { sessionId: nativeSessionId, title })
+          .pipe(Effect.timeoutOption("10 seconds"), Effect.ignore);
+      });
+
     return {
       instanceId: options.instanceId,
       driver: VIBE_PROVIDER,
@@ -3642,6 +3677,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       readThreadSnapshot,
       rollbackThread,
       forkThread,
+      applyThreadTitle,
     } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
   });
 

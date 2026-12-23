@@ -1,7 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, SecretProviderId } from "@t3tools/contracts";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -33,6 +34,26 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
       let cached: string | undefined;
       const read = vi.fn(() => Effect.sync(() => [(cached ??= resolved)]));
       const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "hello" }));
+      const catalog = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          data: [
+            {
+              id: "voxtral-small-transcribe-3-1",
+              audio_transcription_capabilities: { modes: ["offline"] },
+            },
+            {
+              id: "future-voice",
+              audio_transcription_capabilities: { modes: ["offline", "realtime"] },
+            },
+            { id: "live-only", audio_transcription_capabilities: { modes: ["realtime"] } },
+            { id: "chat" },
+          ],
+        }),
+      );
+      const request: typeof fetch = (url, init) =>
+        String(url) === "https://api.mistral.ai/v1/models"
+          ? catalog(url, init)
+          : upstream(url, init);
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
           CloudSpeech.layer.pipe(
@@ -67,7 +88,7 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
             speechCustomWords: ["T3 Code", ...words].map((term) => ({ term, aliases: [] })),
             speechHints: ["Server", "T3 Code", rejected],
           })
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, request));
       yield* service.setKey(provider === "openai" ? "xai" : "openai", Redacted.make("other"));
       expect((yield* Effect.flip(transcribe()))._tag).toBe("CloudSpeechError");
       yield* service.setKey(provider, Redacted.make("chosen"));
@@ -144,23 +165,37 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
       expect(upstream).toHaveBeenCalledTimes(3);
       yield* service.setKey(provider, Redacted.make("chosen"));
       if (provider === "mistral") {
+        expect(catalog.mock.calls.map(([, init]) => sentKey(init))).toEqual([
+          "chosen",
+          "resolved-fixture",
+        ]);
+        const choices = yield* service.mistralModels.pipe(
+          Effect.provideService(FetchHttpClient.Fetch, request),
+        );
+        expect(choices.models.map(({ id }) => id)).toEqual([
+          "voxtral-small-transcribe-3-1",
+          "future-voice",
+          "realtime:future-voice",
+          "realtime:live-only",
+        ]);
         const send = (model: string) =>
           service
             .transcribe(provider, new Uint8Array(4), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, model)
-            .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-        expect(yield* Effect.flip(send("voxtral-mini-transcribe-realtime-3-1"))).toMatchObject({
+            .pipe(Effect.provideService(FetchHttpClient.Fetch, request));
+        expect(yield* Effect.flip(send("live-only"))).toMatchObject({
           reason: "model-unavailable",
         });
         expect(upstream).toHaveBeenCalledTimes(3);
-        yield* send("voxtral-mini-transcribe-3-0");
+        yield* send("future-voice");
+        expect(catalog).toHaveBeenCalledTimes(3);
         expect((upstream.mock.calls.at(-1)![1]!.body as FormData).get("model")).toBe(
-          "voxtral-mini-transcribe-3-0",
+          "future-voice",
         );
       }
       const original = new TextEncoder().encode("....ftypM4A ...");
       yield* service
         .transcribe(provider, original, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, undefined, "m4a")
-        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, request));
       const file = (upstream.mock.calls.at(-1)![1]!.body as FormData).get("file") as File;
       expect(file.name).toBe("dictation.m4a");
       expect(file.type).toBe("audio/mp4");

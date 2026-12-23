@@ -102,9 +102,19 @@ export const MISTRAL_TRANSCRIPTION_MODELS = [
   { id: "voxtral-mini-transcribe-3-0", name: "Voxtral Mini 3.0" },
 ] as const;
 export const DEFAULT_MISTRAL_TRANSCRIPTION_MODEL = MISTRAL_TRANSCRIPTION_MODELS[0].id;
-export const MistralTranscriptionModel = Schema.Literals(
-  MISTRAL_TRANSCRIPTION_MODELS.map(({ id }) => id),
+export const MistralModelId = Schema.String.check(
+  Schema.isMaxLength(160),
+  Schema.isPattern(/^[a-z0-9][a-z0-9._-]*$/i),
 );
+// A device grant pins both the model and the transport, even for dual-mode models.
+export const MistralTranscriptionModel = Schema.String.check(
+  Schema.isMaxLength(169),
+  Schema.isPattern(/^(?:realtime:)?[a-z0-9][a-z0-9._-]{0,159}$/i),
+);
+export const MistralSpeechModels = Schema.Struct({
+  models: Schema.Array(Schema.Struct({ id: MistralTranscriptionModel, name: Schema.String })),
+});
+export type MistralSpeechModels = typeof MistralSpeechModels.Type;
 export const isMistralTranscriptionModel = Schema.is(MistralTranscriptionModel);
 
 /** An exact `author/model` slug. Router shortcuts such as `:nitro` or `openrouter/auto` are not models. */
@@ -446,6 +456,12 @@ export const SpeechStreamCommand = Schema.Union([
     ),
     /** False acknowledges each chunk with `text: null`, for clients that show no live text. */
     partialText: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("mistralStart"),
+    model: MistralModelId,
+    options: SpeechTranscriptionOptions,
+    partialText: Schema.Boolean,
   }),
   Schema.Struct({ type: Schema.Literal("finish") }),
   /** Provider-native dictation records on the provider host; no audio frames travel to T3. */

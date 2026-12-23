@@ -1,9 +1,6 @@
-import {
-  type ModelCapabilities,
-  type ServerProviderAuth,
-  type ServerProviderModel,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import type { ModelCapabilities } from "@t3tools/contracts/model";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProviderAuth, ServerProviderModel } from "@t3tools/contracts/server";
 import { DEFAULT_VIBE_LOCAL_MODEL_ID, type VibeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -16,7 +13,6 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { createModelCapabilities } from "@t3tools/shared/model";
 
 import {
-  COMPACT_SLASH_COMMAND,
   buildSelectOptionDescriptor,
   buildServerProvider,
   isCommandMissingCause,
@@ -30,6 +26,7 @@ import {
   VIBE_DEFAULT_BINARY,
   withVibeAppServerClient,
 } from "./appServerSupport.ts";
+import { VIBE_BUILTIN_COMMANDS } from "./catalog.ts";
 import { accountViewToUsageLimits } from "./usageLimits.ts";
 
 const VIBE_PRESENTATION = {
@@ -157,7 +154,7 @@ export const buildInitialVibeProviderSnapshot = Effect.fn(
     enabled: settings.enabled,
     checkedAt,
     models,
-    slashCommands: [COMPACT_SLASH_COMMAND],
+    slashCommands: VIBE_BUILTIN_COMMANDS,
     probe: {
       installed: false,
       version: null,
@@ -174,11 +171,14 @@ const readVibeAllowanceFingerprint = Effect.fn("VibeStatus.readAllowanceFingerpr
   client: VibeAppServerClient,
   sessionId: string,
 ) {
-  const result = yield* client.identityRead(sessionId).pipe(
+  // Identity/read fetches over the network on a cold start like account/read. Legacy identity
+  // errors still degrade to no fingerprint, but a timeout fails the whole account sample so the
+  // enclosing read budgets drop it and keep the last known status instead of publishing fresh
+  // limits without a fingerprint, which split one account into rows per environment.
+  const identity = yield* client.identityRead(sessionId).pipe(
     Effect.orElseSucceed(() => null),
-    Effect.timeoutOption("2 seconds"),
+    Effect.timeout("10 seconds"),
   );
-  const identity = Option.getOrNull(result);
   const accountId = identity?.id.trim();
   if (!accountId) return undefined;
   const hash = yield* Digest.Digest;
@@ -371,7 +371,7 @@ export const checkVibeProviderStatus = Effect.fn("VibeStatus.checkVibeProviderSt
     enabled: true,
     checkedAt,
     models,
-    slashCommands: [COMPACT_SLASH_COMMAND],
+    slashCommands: VIBE_BUILTIN_COMMANDS,
     probe: {
       installed: probe.installed,
       version: probe.version,

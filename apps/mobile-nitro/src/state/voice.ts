@@ -1,11 +1,16 @@
+import { openSocket } from "../platform/webSocket.ts";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   cancelEnvironmentSpeechModelDownload,
   cloudVoiceDestination,
   cloudVoiceModel,
+  mistralRealtimeModel,
+  realtimeVoiceTranscriber,
+  getEnvironmentSpeechStreamUrl,
   getCloudSpeechKeys,
   getCloudSpeechModels,
+  getMistralSpeechModels,
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   installEnvironmentSpeechModel,
@@ -19,21 +24,24 @@ import {
   unloadEnvironmentSpeechModel,
   VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
+import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import {
-  AuthOrchestrationOperateScope,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type CloudSpeechModelId,
   type CloudSpeechProvider,
-  type EnvironmentId,
-  type SettingsSecretValue,
-  type VoiceTranscriptionDestination,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import { voiceM4aMode, effectiveSpeechLanguage } from "@t3tools/shared/speech";
 import { T3Voice } from "app-t3voice";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, type HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-i18n";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
@@ -204,6 +212,14 @@ function makeEnvironmentTranscriber(
 ) {
   const provider = cloud?.provider;
   const model = cloudVoiceModel(cloud);
+  const realtime = provider === "mistral" ? mistralRealtimeModel(model) : undefined;
+  if (realtime)
+    return realtimeVoiceTranscriber(
+      realtime,
+      canSend,
+      (signal) => runSpeech(getEnvironmentSpeechStreamUrl(prepared), signal, canSend),
+      openSocket,
+    );
   const mode = voiceM4aMode(prepared.descriptor?.capabilities);
   const useM4a = mode === "decode" || (mode === "passthrough" && provider !== undefined);
   return createEnvironmentTranscriber({
@@ -332,6 +348,15 @@ export const cloudVoiceModelsAtom = Atom.family((environmentId: EnvironmentId | 
       return prepared === null ? Effect.succeed(null) : getCloudSpeechModels(prepared);
     })
     .pipe(Atom.withLabel(`nitro:cloud-voice-models:${environmentId ?? "none"}`)),
+);
+export const mistralVoiceModelsAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  connectionAtomRuntime
+    .atom((get) => {
+      if (environmentId === null) return Effect.succeed(null);
+      const prepared = get(cloudVoiceConnectionAtom(environmentId));
+      return prepared === null ? Effect.succeed(null) : getMistralSpeechModels(prepared);
+    })
+    .pipe(Atom.withLabel(`nitro:mistral-voice-models:${environmentId ?? "none"}`)),
 );
 
 interface ModelTarget {

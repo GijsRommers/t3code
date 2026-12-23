@@ -1,3 +1,4 @@
+import { mistralModelChoices } from "@t3tools/client-runtime/voice-input";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { connectionCatalogDisplayUrl } from "@t3tools/client-runtime/connection";
@@ -17,25 +18,27 @@ import {
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SecretProviderId } from "@t3tools/contracts/secretReference";
+import {
+  isSecretReference,
+  type SettingsSecretValue,
+} from "@t3tools/contracts/settingsSecretValue";
+import {
   CLOUD_SPEECH_LABELS,
-  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
-  MISTRAL_TRANSCRIPTION_MODELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
   CloudSpeechModelId,
   CloudSpeechProvider,
-  isSecretReference,
   type CloudSpeechModel,
-  type EnvironmentId,
   type EnvironmentSpeechModel,
-  type SecretProviderId,
-  type SettingsSecretValue,
   type SpeechBenchmarkTier,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { chooseSetupSpeechModel, speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
 import { msg, part, plural, type Msg } from "gt-i18n";
 import { useEffect, useState } from "react";
@@ -62,6 +65,7 @@ import {
   cloudVoiceConnectionAtom,
   cloudVoiceKeysAtom,
   cloudVoiceModelsAtom,
+  mistralVoiceModelsAtom,
   type CloudVoiceDestination,
   getNativeVoice,
   installVoiceModel,
@@ -1099,6 +1103,14 @@ export function CloudVoiceScreen() {
     readonly provider: CloudSpeechProvider;
     readonly enable: boolean;
   } | null>(null);
+  const mistralAtom = mistralVoiceModelsAtom(active?.provider === "mistral" ? environmentId : null);
+  const mistralResult = useAtomValue(mistralAtom);
+  const reloadMistral = useAtomRefresh(mistralAtom);
+  const mistral = mistralModelChoices(
+    AsyncResult.getOrElse(mistralResult, () => null),
+    active?.provider === "mistral" ? active.model : undefined,
+  );
+  const loadingMistral = mistralResult._tag === "Initial";
   const catalogAtom = cloudVoiceModelsAtom(
     editing?.provider === "openrouter" ? environmentId : null,
   );
@@ -1267,18 +1279,47 @@ export function CloudVoiceScreen() {
           })}
         </GroupedSection>
         {active?.provider === "mistral" && (
-          <GroupedSection title={m(msg("Model"))}>
-            {MISTRAL_TRANSCRIPTION_MODELS.map((item) => (
-              <ChoiceRow
-                key={item.id}
-                title={item.name}
-                disabled={saving}
-                selected={item.id === (active.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL)}
-                onPress={() =>
-                  void commitGrant(() => chooseVoiceDestination(environmentId, "mistral", item.id))
+          <GroupedSection
+            title={m(msg("Model"))}
+            {...(!loadingMistral && mistral.unavailable
+              ? {
+                  footer:
+                    mistral.unavailable +
+                    " · " +
+                    m(msg({ context: "model cannot be used" })`Unavailable`),
                 }
+              : {})}
+          >
+            {loadingMistral ||
+            AsyncResult.isFailure(mistralResult) ||
+            mistral.models.length === 0 ? (
+              <ActionRow
+                icon="arrow.clockwise"
+                title={
+                  loadingMistral
+                    ? m(msg("Loading transcription models…"))
+                    : mistral.models.length === 0
+                      ? m(msg("No models available"))
+                      : m(msg("Could not load models · Retry"))
+                }
+                disabled={loadingMistral || saving}
+                onPress={reloadMistral}
               />
-            ))}
+            ) : null}
+            {!loadingMistral &&
+              mistral.models.map((item) => (
+                <ChoiceRow
+                  key={item.id}
+                  title={item.name}
+                  disabled={saving}
+                  selected={item.id === mistral.selected}
+                  onPress={() =>
+                    void commitGrant(() =>
+                      chooseVoiceDestination(environmentId, "mistral", item.id),
+                    )
+                  }
+                />
+              ))}
           </GroupedSection>
         )}
       </SettingsPage>

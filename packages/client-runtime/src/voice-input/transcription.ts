@@ -12,6 +12,7 @@ export type VoiceStreamingSession = {
 };
 
 export type PreparedVoiceTranscription = {
+  readonly feedPcm?: (chunk: Uint8Array) => void;
   readonly locale: string;
   /**
    * Runs alongside capture once recording starts. Resolves with the transcript when it
@@ -25,7 +26,12 @@ export type PreparedVoiceTranscription = {
 };
 
 export type VoiceTranscriber = {
-  readonly prepare: (options: VoiceTranscriptionOptions) => Promise<PreparedVoiceTranscription>;
+  readonly prepare: (
+    options: VoiceTranscriptionOptions & {
+      readonly onPreview?: (text: string) => void;
+      readonly onError?: (error: Error) => void;
+    },
+  ) => Promise<PreparedVoiceTranscription>;
 };
 
 const VoiceTranscriptionErrorCode = Schema.Literals([

@@ -1,7 +1,7 @@
 import { T3WebSocket } from "app-t3platform";
 import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WebSocket as NitroWebSocket } from "nitro-networking";
 import { markStartupPhase, startupTraceIsActive } from "./startupTrace.ts";
 
@@ -31,7 +31,7 @@ function openHeaderSocket(url: string, headers: Readonly<Record<string, string>>
   };
 }
 
-const openSocket = makeConstructor((url, headers) =>
+export const openSocket = makeConstructor((url, headers) =>
   headers !== undefined && Object.keys(headers).length > 0
     ? openHeaderSocket(url, headers)
     : new NitroWebSocket(url),

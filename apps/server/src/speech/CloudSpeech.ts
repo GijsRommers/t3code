@@ -1,3 +1,7 @@
+import * as Digest from "effect/crypto/Digest";
+import * as Clock from "effect/Clock";
+import { MistralCatalog, mistralChoices, openMistralStream } from "./mistral.ts";
+import type * as Scope from "effect/Scope";
 import {
   SpeechSynthesisError,
   type CloudSpeechSynthesisProvider,
@@ -5,24 +9,24 @@ import {
   type SpeechSynthesisRequest,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisWord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
+import type { SecretReference } from "@t3tools/contracts/secretReference";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
+import { SettingsSecretValue, isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import {
   CloudSpeechApiKey,
   CloudSpeechError,
   CloudSpeechModel,
   CloudSpeechModelId,
   DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
-  isMistralTranscriptionModel,
-  SettingsSecretValue,
-  isSecretReference,
-  type SecretReference,
-  type ServerSettingsError,
+  EnvironmentSpeechTranscriptionResult,
+  MISTRAL_TRANSCRIPTION_MODELS,
+  type MistralSpeechModels,
   type CloudSpeechKeys,
   type CloudSpeechProvider,
-  EnvironmentSpeechTranscriptionResult,
   type SpeechAudioEncoding,
   type SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { splitReadAloudSpans } from "@t3tools/shared/read-aloud";
 import {
@@ -38,7 +42,10 @@ import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { isEncodableFormat, MAX_SYNTHESIS_BYTES, streamingMp3Encoder } from "./synthesisAudio.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -299,6 +306,19 @@ export class CloudSpeech extends Context.Service<
     readonly configured: (
       warm?: CloudSpeechProvider,
     ) => Effect.Effect<CloudSpeechKeys, ServerSettingsError>;
+    readonly mistralModels: Effect.Effect<
+      MistralSpeechModels,
+      CloudSpeechError | ServerSettingsError
+    >;
+    readonly startMistral: (
+      model: string,
+      options: SpeechTranscriptionOptions,
+      partialText: boolean,
+    ) => Effect.Effect<
+      Effect.Success<ReturnType<typeof openMistralStream>>,
+      CloudSpeechError | ServerSettingsError,
+      Scope.Scope
+    >;
     /** OpenRouter's public transcription catalog, cached briefly on this server. */
     readonly models: Effect.Effect<ReadonlyArray<CloudSpeechModel>, CloudSpeechError>;
     readonly setKey: (
@@ -369,6 +389,68 @@ export const layer = Layer.effect(
       ),
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
+    const digest = yield* Digest.Digest.pipe(Effect.provide(Digest.layerWebCrypto));
+    let cached: { fingerprint: string; catalog: MistralSpeechModels; expires: number } | undefined;
+    const catalogForKey = Effect.fn("CloudSpeech.mistralCatalog")(function* (key: string) {
+      const fingerprint = yield* digest
+        .digestHex(Digest.sha256, new TextEncoder().encode(key))
+        .pipe(Effect.orDie);
+      const previous = cached?.fingerprint === fingerprint ? cached : undefined;
+      if (previous && previous.expires > (yield* Clock.currentTimeMillis)) return previous.catalog;
+      const unavailable = () =>
+        new CloudSpeechError({ provider: "mistral", reason: "unavailable" });
+      const result = yield* Effect.gen(function* () {
+        const response = yield* execute(
+          HttpClientRequest.get("https://api.mistral.ai/v1/models").pipe(authorize("mistral", key)),
+        ).pipe(Effect.mapError(unavailable));
+        if (response.status === 401 || response.status === 403)
+          return yield* new CloudSpeechError({ provider: "mistral", reason: "rejected-key" });
+        if (response.status !== 200) return yield* unavailable();
+        return mistralChoices(
+          yield* HttpClientResponse.schemaBodyJson(MistralCatalog)(response).pipe(
+            Effect.mapError(unavailable),
+          ),
+        );
+      }).pipe(
+        Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.fail(unavailable()) }),
+        Effect.result,
+      );
+      if (result._tag === "Failure" && result.failure.reason === "rejected-key")
+        return yield* result.failure;
+      const catalog =
+        result._tag === "Success"
+          ? result.success
+          : (previous?.catalog ?? { models: MISTRAL_TRANSCRIPTION_MODELS });
+      cached = {
+        fingerprint,
+        catalog,
+        expires: (yield* Clock.currentTimeMillis) + (result._tag === "Success" ? 600000 : 30000),
+      };
+      return catalog;
+    });
+    const readMistral = Effect.fn("CloudSpeech.readMistral")(function* () {
+      const source = (yield* credentials).mistral;
+      const key = yield* resolveKey(
+        source,
+        (reason, cause) => new CloudSpeechError({ provider: "mistral", reason, cause }),
+      );
+      const catalog = yield* catalogForKey(key);
+      const current = (yield* credentials).mistral;
+      if (!source || !current || !sameCredential(source, current))
+        return yield* new CloudSpeechError({ provider: "mistral", reason: "key-changed" });
+      return { key, catalog };
+    });
+    const mistralModels = readMistral().pipe(Effect.map(({ catalog }) => catalog));
+    const startMistral = Effect.fn("CloudSpeech.startMistral")(function* (
+      model: string,
+      options: SpeechTranscriptionOptions,
+      partialText: boolean,
+    ) {
+      const { key, catalog } = yield* readMistral();
+      if (!catalog.models.some((entry) => entry.id === "realtime:" + model))
+        return yield* new CloudSpeechError({ provider: "mistral", reason: "model-unavailable" });
+      return yield* openMistralStream(key, model, options, partialText);
+    });
     const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
       const { openai, xai, openrouter, elevenlabs, mistral } = yield* credentials;
       const keys: CloudSpeechKeys = {
@@ -810,8 +892,6 @@ export const layer = Layer.effect(
       ) {
         const source = (yield* credentials)[provider];
         if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
-        if (provider === "mistral" && model !== undefined && !isMistralTranscriptionModel(model))
-          return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         if (provider === "openrouter" && (!model || !isModelId(model)))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
@@ -843,6 +923,14 @@ export const layer = Layer.effect(
           source,
           (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
         );
+        if (provider === "mistral") {
+          const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
+          if (
+            selected.startsWith("realtime:") ||
+            !(yield* catalogForKey(key)).models.some((entry) => entry.id === selected)
+          )
+            return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
+        }
         const format = encoding === "m4a" ? "m4a" : "wav";
         const file = () =>
           new File(
@@ -920,6 +1008,15 @@ export const layer = Layer.effect(
           ),
         ),
     );
-    return CloudSpeech.of({ configured, models, setKey, transcribe, synthesisModels, stream });
+    return CloudSpeech.of({
+      mistralModels,
+      startMistral,
+      configured,
+      models,
+      setKey,
+      transcribe,
+      synthesisModels,
+      stream,
+    });
   }),
 );

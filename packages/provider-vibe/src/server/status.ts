@@ -306,6 +306,18 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
                   ),
                 ),
               ),
+              // Vibe starts no session without credentials, so the refusal is the account's answer.
+              Effect.catchIf(
+                (error) =>
+                  error._tag === "VibeAppServerRequestError" && error.code === "unauthorized",
+                () =>
+                  Effect.sync(() => {
+                    account = {
+                      auth: authFromAccount({ status: "unauthorized" }),
+                      usageLimits: undefined,
+                    };
+                  }),
+              ),
               // A cold start fetches the account and catalog; within the 30-second probe limit.
               Effect.timeoutOption("20 seconds"),
               Effect.ignore,

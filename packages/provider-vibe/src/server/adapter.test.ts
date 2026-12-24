@@ -1151,9 +1151,10 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         if (method === "setup/status") return { result: { oidcEnabled: true } };
         if (method === "setup/oidc-start") return { result: { attemptId: "attempt" } };
         if (method === "setup/oidc-poll") return { result: { status: "completed" } };
-        if (method === "setup/logout") return { result: { signedOut: true } };
+        if (method === "setup/logout") return logoutReply;
         return undefined;
       });
+      let logoutReply: FakeReply = { result: { signedOut: true } };
       let changes = 0;
       const options = {
         instanceId: ProviderInstanceId.make("vibe"),
@@ -1181,8 +1182,15 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         attemptId: "attempt",
       });
       expect(changes).toBe(1);
-      yield* auth.logout(Effect.void);
+      expect((yield* auth.logout(Effect.void)).message).toBe("Signed out.");
       expect(changes).toBe(2);
+      logoutReply = { result: { signedOut: false } };
+      expect((yield* auth.logout(Effect.void)).phase).toBe("idle");
+      logoutReply = { result: { signedOut: true, envVarStillSet: "OTHER_KEY" } };
+      expect((yield* auth.logout(Effect.void)).message).toContain("OTHER_KEY");
+      logoutReply = { error: { code: "internal_error", message: "keyring locked" } };
+      expect((yield* auth.logout(Effect.void).pipe(Effect.flip)).operation).toBe("logout");
+      expect(changes).toBe(5);
     }),
   );
 
@@ -1249,6 +1257,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       yield* snapshot.refresh;
       yield* snapshot.refreshUsage!();
       expect(accountReads).toEqual([]);
+      expect((yield* snapshot.getSnapshot).auth.status).toBe("unauthenticated");
       signInRequired = false;
       yield* snapshot.refresh;
       expect(yield* readUsage).toBe(25);

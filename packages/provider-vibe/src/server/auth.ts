@@ -1,7 +1,10 @@
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError, SignInUrl } from "@t3tools/contracts/providerSetup";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -24,6 +27,10 @@ const decodeProgress = Schema.decodeUnknownEffect(
   }),
 );
 
+const decodeLogout = Schema.decodeUnknownEffect(
+  Schema.Struct({ envVarStillSet: Schema.optional(Schema.NullOr(Schema.String)) }),
+);
+
 const decodeAttempt = Schema.decodeUnknownEffect(
   Schema.Struct({ attemptId: Schema.NonEmptyString, signInUrl: SignInUrl }),
 );
@@ -38,15 +45,20 @@ export const makeVibeAuth = Effect.fn("makeVibeAuth")(function* (input: {
   const { instanceId, environment, settings, onChanged } = input;
   if (settings.localModelEnabled || environment.MISTRAL_API_KEY?.trim()) return undefined;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const path = yield* Path.Path;
+  const home = yield* HostProcess.HomeDirectory;
   const launch = { settings, environment, cwd: input.cwd, clientName: "t3-code-vibe-auth" };
+  // Vibe keeps its sign-in in the OS keyring, which every Vibe home shares, unless told to use files.
+  const tokenStore = environment.VIBE_TOKEN_STORE?.trim().toLowerCase();
+  const credentialKey =
+    tokenStore === "file" || tokenStore === "memory"
+      ? `vibe:${path.resolve(expandHomePath(environment.VIBE_HOME?.trim() || "~/.vibe", home))}`
+      : "vibe:keyring";
   const failed = (operation: string, detail: string) =>
     new ProviderSetupError({ instanceId, operation, detail });
   return yield* ProviderAuthFlow.make({
     instanceId,
-    credentialBinding: {
-      owner: "provider",
-      key: `vibe:${environment.VIBE_HOME?.trim() || "default"}`,
-    },
+    credentialBinding: { owner: "provider", key: credentialKey },
     methods: Effect.succeed([{ id: "mistral", name: "Mistral", type: "agent", description: null }]),
     authenticate: (_, context) =>
       withVibeAppServerClient(launch, (client) =>
@@ -62,7 +74,7 @@ export const makeVibeAuth = Effect.fn("makeVibeAuth")(function* (input: {
               const progress = yield* decodeProgress(
                 yield* client.request("setup/oidc-poll", attempt),
               );
-              if (progress.status === "completed") return;
+              if (progress.status === "completed") return yield* context.verifying;
               if (progress.status === "failed")
                 return yield* failed("login", "Vibe sign-in failed.");
               if (!shown && progress.verificationUri && progress.userCode) {
@@ -98,13 +110,7 @@ export const makeVibeAuth = Effect.fn("makeVibeAuth")(function* (input: {
         Effect.andThen(onChanged),
       ),
     logout: withVibeAppServerClient(launch, (client) =>
-      client
-        .request("setup/logout", {})
-        .pipe(
-          Effect.flatMap(
-            Schema.decodeUnknownEffect(Schema.Struct({ signedOut: Schema.Literal(true) })),
-          ),
-        ),
+      client.request("setup/logout", {}).pipe(Effect.flatMap(decodeLogout)),
     ).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.scoped,
@@ -112,7 +118,14 @@ export const makeVibeAuth = Effect.fn("makeVibeAuth")(function* (input: {
       Effect.mapError(() =>
         failed("logout", "Vibe could not sign out. Check how your credentials are configured."),
       ),
-      Effect.andThen(onChanged),
+      // Nothing stored is already signed out; a key in the environment keeps Vibe signed in.
+      Effect.map(({ envVarStillSet }) =>
+        envVarStillSet
+          ? `Vibe still signs in with ${envVarStillSet} from the environment.`
+          : undefined,
+      ),
+      // A failed sign-out can still have removed one of several credentials.
+      Effect.ensuring(onChanged),
     ),
   });
 });

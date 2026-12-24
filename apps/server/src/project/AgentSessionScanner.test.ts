@@ -687,7 +687,8 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         ];
         const replies = {
           "session/list": [
-            [session("long"), session("subagent", { rootSessionId: "long" })],
+            // Vibe names a fork's source as its root, and leaves subagents out.
+            [session("long"), session("fork", { rootSessionId: "long", title: "Forked" })],
             [
               session("legacy", { rootSessionId: null, title: "Renamed" }),
               session("chat", { cwd: scratch }),
@@ -732,7 +733,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 
         const scan = yield* runScan(input);
         expect(scan.candidates).toMatchObject([
-          { path: workspace, sources: ["vibe"], threadCount: 2 },
+          { path: workspace, sources: ["vibe"], threadCount: 3 },
         ]);
 
         const outcomes = yield* runRecentThreadOutcomes({ ...input, workspaceRoot: workspace });
@@ -742,6 +743,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         const long = imported.find(({ thread }) => thread.providerSessionId === "long")!;
         expect(imported.map(({ thread }) => thread.title).toSorted()).toEqual([
           "Fix the build",
+          "Forked",
           "Renamed",
         ]);
         expect(long.thread).toMatchObject({
@@ -768,6 +770,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
             .pipe(Stream.runCollect);
         }).pipe(Effect.provide(layerScannerTest(input)));
         expect(Array.from(again, ({ _tag }) => _tag)).toEqual([
+          "AlreadyImported",
           "AlreadyImported",
           "AlreadyImported",
         ]);

@@ -88,7 +88,7 @@ export const connectVibe = Effect.fn("VibeSessions.connect")(function* (
   return client;
 });
 
-/** Root sessions that have a working directory, most recently updated first. */
+/** Sessions that have a working directory, most recently updated first. Vibe leaves out subagents. */
 export const listVibeSessions = Effect.fn("VibeSessions.list")(function* (
   client: VibeAppServer.VibeAppServerClient,
   maxSessions: number,
@@ -102,8 +102,6 @@ export const listVibeSessions = Effect.fn("VibeSessions.list")(function* (
       limit: SESSION_PAGE_SIZE,
     });
     for (const session of page.items) {
-      // A subagent names its parent's root; forks and top-level sessions name themselves or none.
-      if (session.rootSessionId && session.rootSessionId !== session.id) continue;
       if (!session.cwd?.trim() || session.updatedAt === undefined) continue;
       if (sessions.length === maxSessions) return { sessions, truncated: true };
       sessions.push({

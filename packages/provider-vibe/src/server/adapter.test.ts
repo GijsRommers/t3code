@@ -2129,6 +2129,70 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("matches same-name Vibe children by path and ignores stale snapshots", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      yield* vibe.turnStarted("parent");
+      for (const id of ["one", "two"]) {
+        yield* vibe.notify("session/childSessionUpdated", {
+          childSession: {
+            id,
+            name: "review",
+            agentPath: "/" + id + "/review",
+            status: { type: "running" },
+            updatedAt: 10,
+          },
+        });
+      }
+      for (const id of ["one", "two", "unknown"]) {
+        yield* vibe.notify("history/entryAdded", {
+          entry: {
+            id: "spawn-" + id,
+            type: "effect",
+            turnId: "parent",
+            createdAt: 5,
+            updatedAt: 5,
+            detail: {
+              kind: "subagent",
+              toolName: "agents.spawn",
+              agentName: "review",
+              ...(id === "unknown" ? {} : { childSessionId: id }),
+            },
+            state: { status: "completed" },
+          },
+        });
+        expect((yield* vibe.takeEvent("subagent.updated")).subagent.nativeTaskRef?.nativeId).toBe(
+          id === "unknown" ? "spawn-unknown" : id,
+        );
+      }
+      const result = (id: string, agentPath: string) =>
+        vibe.notify("history/entryAdded", {
+          entry: {
+            type: "agent_result",
+            id,
+            agentPath,
+            outcome: "completed",
+            output: id,
+            updatedAt: 20,
+          },
+        });
+      yield* result("ambiguous", "/review");
+      yield* result("first", "/one/review");
+      expect((yield* vibe.takeEvent("subagent.updated")).subagent).toMatchObject({
+        nativeTaskRef: { nativeId: "one" },
+        result: "first",
+      });
+      yield* vibe.notify("session/childSessionUpdated", {
+        childSession: { id: "one", name: "review", status: { type: "running" }, updatedAt: 20 },
+      });
+      yield* result("second", "/two/review");
+      expect((yield* vibe.takeEvent("subagent.updated")).subagent).toMatchObject({
+        nativeTaskRef: { nativeId: "two" },
+        result: "second",
+      });
+    }),
+  );
+
   it.effect("answers a registered child session's approval through that session", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe((method) =>

@@ -551,7 +551,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         status !== "cancelled"
       )
         return;
-      if (!result && spawn.hasResult && status !== "running" && status !== "waiting") return;
+      if (!result && spawn.hasResult) {
+        const timestamp = entryTime(value, "updatedAt");
+        if (
+          (status !== "running" && status !== "waiting") ||
+          !timestamp ||
+          !DateTime.isGreaterThan(timestamp, spawn.task.updatedAt)
+        )
+          return;
+      }
       const task = spawn.task;
       const active = status === "running" || status === "waiting";
       if (active) spawn.hasResult = false;
@@ -582,18 +590,30 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       };
     };
 
+    const unique = <T>(matches: T[]) => (matches.length === 1 ? matches[0] : undefined);
+
     const updateSpawn = Effect.fnUntraced(function* (value: Record<string, unknown>) {
       const result = value["type"] === "agent_result";
-      const childId = nonEmpty(value[result ? "childSessionId" : "id"]);
-      const name = nonEmpty(value["agentPath"])?.split("/").at(-1) ?? nonEmpty(value["name"]);
+      const path = nonEmpty(value["agentPath"]);
+      const name = nonEmpty(value["name"]) ?? path?.split("/").at(-1);
+      const childId =
+        nonEmpty(value[result ? "childSessionId" : "id"]) ??
+        (path
+          ? unique(
+              [...state.childSessions].filter(([, { child }]) => child["agentPath"] === path),
+            )?.[0]
+          : undefined);
       const entries = [...spawns.entries()];
       const match =
-        (childId && entries.findLast(([, spawn]) => spawn.childId === childId)) ||
-        entries.findLast(
-          ([, spawn]) => name && spawn.name === name && (!childId || !spawn.childId),
-        );
+        (childId && entries.find(([, spawn]) => spawn.childId === childId)) ||
+        unique(entries.filter(([, spawn]) => name && spawn.name === name));
       if (!match) return;
       const [entryId, spawn] = match;
+      if (childId && spawn.childId && spawn.childId !== childId) return;
+      if (!childId && path && spawn.childId) {
+        const knownPath = nonEmpty(state.childSessions.get(spawn.childId)?.child["agentPath"]);
+        if (knownPath && knownPath !== path) return;
+      }
       const previous = spawn.task;
       const timestamp = entryTime(value, "updatedAt");
       if (
@@ -735,9 +755,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           if (previous?.hasResult) return;
           const child = childId
             ? state.childSessions.get(childId)?.child
-            : [...state.childSessions.values()].findLast(
-                ({ child }) => name && child["name"] === name,
-              )?.child;
+            : name && ![...spawns].some(([id, other]) => id !== nativeItemId && other.name === name)
+              ? unique(
+                  [...state.childSessions.values()].filter(({ child }) => child["name"] === name),
+                )?.child
+              : undefined;
           const spawn = { task, turn: observed.turn, childId, name, hasResult: false };
           if (child) applyChild(spawn, child, timestamp);
           spawns.set(nativeItemId, spawn);
@@ -951,6 +973,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const id = nonEmpty(child?.["id"]);
       const status = asRecord(child?.["status"])?.["type"];
       if (!id || !child) return;
+      const previous = state.childSessions.get(id)?.child;
+      const previousTime = previous && entryTime(previous, "updatedAt");
+      const timestamp = entryTime(child, "updatedAt");
+      if (previousTime && timestamp && DateTime.isLessThan(timestamp, previousTime)) return;
       const active = status === "running" || status === "blocked";
       state.childSessions.set(id, { active, child });
       yield* updateSpawn(child);

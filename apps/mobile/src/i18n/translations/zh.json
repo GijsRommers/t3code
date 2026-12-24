@@ -6782,6 +6782,7 @@
   "85ed7d87f9d82e97": "单独存储在主机上。",
   "05100e67460b0231": "Pi 编码智能体可执行文件的路径。",
   "c49a7ddace27e557": "Mistral Vibe 应用服务器可执行文件的路径。",
+  "c2d46aebb2ddd413": "达到 10,000 至 1,000,000 token 时压缩。如果模型无法使用该值，Vibe 会进行调整。留空则使用各模型的默认值。",
   "e961efac12accd2d": "使用本地模型",
   "13be601e6b223068": "将 Vibe 的本地模型选项指向兼容 OpenAI 的服务器，例如 vLLM、Ollama、LM Studio 或 llama.cpp。",
   "0e76cf2a3826e459": "本地 API URL",

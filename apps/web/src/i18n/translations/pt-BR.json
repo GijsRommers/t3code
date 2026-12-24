@@ -9541,6 +9541,7 @@
   "85ed7d87f9d82e97": "Armazenado separadamente no host.",
   "05100e67460b0231": "Caminho do binário do agente de código Pi.",
   "c49a7ddace27e557": "Caminho do binário do servidor de aplicativo do Mistral Vibe.",
+  "c2d46aebb2ddd413": "Compactar após 10.000 a 1.000.000 tokens. O Vibe ajusta um valor que o modelo não possa usar. Deixe vazio para usar o padrão de cada modelo.",
   "e961efac12accd2d": "Usar um modelo local",
   "13be601e6b223068": "Aponta a opção de modelo local do Vibe para um servidor compatível com OpenAI, como vLLM, Ollama, LM Studio ou llama.cpp.",
   "0e76cf2a3826e459": "URL da API local",

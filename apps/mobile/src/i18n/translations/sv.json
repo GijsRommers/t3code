@@ -7483,6 +7483,7 @@
   "85ed7d87f9d82e97": "Lagras separat på värden.",
   "05100e67460b0231": "Sökväg till binären för kodagenten Pi.",
   "c49a7ddace27e557": "Sökväg till binären för Mistral Vibes appserver.",
+  "c2d46aebb2ddd413": "Komprimera efter 10 000 till 1 000 000 token. Vibe justerar ett värde som modellen inte kan använda. Lämna tomt för att använda varje modells standard.",
   "e961efac12accd2d": "Använd en lokal modell",
   "13be601e6b223068": "Riktar Vibes alternativ för lokal modell mot en OpenAI-kompatibel server som vLLM, Ollama, LM Studio eller llama.cpp.",
   "0e76cf2a3826e459": "Lokal API-URL",

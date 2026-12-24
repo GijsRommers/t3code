@@ -204,6 +204,12 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
     "Path to the Mistral Vibe app server binary.",
     msg("Path to the Mistral Vibe app server binary."),
   ],
+  [
+    "Compact after 10,000 to 1,000,000 tokens. Vibe adjusts a value the model can't use. Leave empty to use each model's default.",
+    msg(
+      "Compact after 10,000 to 1,000,000 tokens. Vibe adjusts a value the model can't use. Leave empty to use each model's default.",
+    ),
+  ],
   ["Use a local model", msg("Use a local model")],
   [
     "Point Vibe's local model option at an OpenAI-compatible server such as vLLM, Ollama, LM Studio, or llama.cpp.",

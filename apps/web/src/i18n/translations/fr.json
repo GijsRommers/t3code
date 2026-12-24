@@ -9636,6 +9636,7 @@
   "85ed7d87f9d82e97": "Stocké séparément sur l’hôte.",
   "05100e67460b0231": "Chemin du binaire de l’agent de code Pi.",
   "c49a7ddace27e557": "Chemin du binaire du serveur d’application Mistral Vibe.",
+  "c2d46aebb2ddd413": "Compacter après 10 000 à 1 000 000 de jetons. Vibe ajuste une valeur que le modèle ne peut pas utiliser. Laissez vide pour utiliser la valeur par défaut de chaque modèle.",
   "e961efac12accd2d": "Utiliser un modèle local",
   "13be601e6b223068": "Fait pointer l’option de modèle local de Vibe vers un serveur compatible OpenAI, comme vLLM, Ollama, LM Studio ou llama.cpp.",
   "0e76cf2a3826e459": "URL de l’API locale",

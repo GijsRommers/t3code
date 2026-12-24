@@ -7883,6 +7883,7 @@
   "85ed7d87f9d82e97": "Wird separat auf dem Host gespeichert.",
   "05100e67460b0231": "Pfad zur Binärdatei des Pi-Coding-Agenten.",
   "c49a7ddace27e557": "Pfad zur Binärdatei des Mistral-Vibe-App-Servers.",
+  "c2d46aebb2ddd413": "Nach 10.000 bis 1.000.000 Tokens komprimieren. Vibe passt einen Wert an, den das Modell nicht verwenden kann. Leer lassen, um den Standard des jeweiligen Modells zu verwenden.",
   "e961efac12accd2d": "Lokales Modell verwenden",
   "13be601e6b223068": "Richtet Vibes Option für lokale Modelle auf einen OpenAI-kompatiblen Server wie vLLM, Ollama, LM Studio oder llama.cpp aus.",
   "0e76cf2a3826e459": "Lokale API-URL",

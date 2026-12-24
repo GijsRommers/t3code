@@ -81,6 +81,7 @@ import {
   vibeMcpServers,
   VIBE_PROVIDER,
   VibeFullAccessUnavailableError,
+  VibeModeUnavailableError,
   VibeSignInRequiredError,
   isVibeFileTool,
   readVibeImageAttachments,
@@ -2474,16 +2475,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     /** Fails a resume with the error that callers never answer by replacing the native session. */
     const keepsNativeThread = (
       ensureInput: ProviderAdapter.ProviderAdapterEnsureThreadInput,
-      detail: string,
+      cause: VibeModeUnavailableError | VibeFullAccessUnavailableError,
     ) => {
       const providerThread = ensureInput.existingProviderThread;
       return providerThread?.nativeThreadRef?.nativeId == null || ensureInput.forceNewNativeThread
-        ? adapterError(detail)
+        ? protocolError(cause)
         : new ProviderAdapter.ProviderAdapterThreadInUseError({
             driver: VIBE_PROVIDER,
             providerThreadId: providerThread.id,
-            detail,
-            cause: adapterError(detail),
+            detail: cause.message,
+            cause,
           });
     };
 
@@ -2497,7 +2498,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (state.activeTurn || state.startingRun || state.callbackByRequest.size || hasLiveChild()) {
         return yield* keepsNativeThread(
           ensureInput,
-          "Wait for Vibe to finish before changing Plan mode.",
+          new VibeModeUnavailableError({
+            detail: "Wait for Vibe to finish before changing Plan mode.",
+          }),
         );
       }
       yield* replaceConnection(connection.interactive).pipe(
@@ -2735,7 +2738,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (!readOnly) {
           return yield* keepsNativeThread(
             ensureInput,
-            "Vibe could not confirm read-only tools for Plan mode. If bypass_tool_permissions is on in your Vibe settings, turn it off or leave Plan mode.",
+            new VibeModeUnavailableError({
+              detail:
+                "Vibe could not confirm read-only tools for Plan mode. If bypass_tool_permissions is on in your Vibe settings, turn it off or leave Plan mode.",
+            }),
           );
         }
       }

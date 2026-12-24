@@ -5581,6 +5581,8 @@
   "d476966d0432c477": ["Wurde ", ["time"], " zurückgesetzt"],
   "48ccf4190b671dc7": ["Wird ", ["time"], " zurückgesetzt"],
   "80dfbd830cae1af9": "Zeitpunkt der Zurücksetzung nicht verfügbar; manuell erneut versuchen",
+  "0324a6cbf2214f3e": "Vibe-Nutzungslimit erreicht",
+  "111258ba45c4a78f": "Zu viele Anfragen an Vibe. Versuche es gleich noch einmal.",
   "79a3055f03746fc2": "ChatGPT-Nutzungslimit erreicht",
   "17c5901350cb0438": "Du hast das Limit deines Workspaces für die Nutzung deines ChatGPT-Abos in anderen Apps erreicht.",
   "c91d9833437dbf90": "Der Zeitpunkt der Zurücksetzung ist vorbei. Versuche den Thread manuell erneut.",

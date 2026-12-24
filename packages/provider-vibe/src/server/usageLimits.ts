@@ -10,8 +10,19 @@ import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
+import { MISTRAL_USAGE_URL } from "@t3tools/shared/usageLimits";
 
-const MISTRAL_USAGE_URL = "https://console.mistral.ai/usage";
+// A retry needs every exhausted window to reopen. A missing reset still blocks usage.
+export function exhaustedVibeAllowance(limits: ServerProviderUsageLimits | undefined, now: number) {
+  let resetAt: string | undefined;
+  for (const window of limits?.windows ?? []) {
+    if (window.informational || window.usedPercent < 100) continue;
+    if (!window.resetsAt || !Number.isFinite(Date.parse(window.resetsAt))) return { resetAt: null };
+    const reset = Date.parse(window.resetsAt);
+    if (reset > now && (!resetAt || reset > Date.parse(resetAt))) resetAt = window.resetsAt;
+  }
+  return resetAt ? { resetAt } : undefined;
+}
 
 /** The allowance renews monthly, so the window spans the calendar month before its reset. */
 function monthlyWindowDuration(resetAt: string | null | undefined) {
@@ -27,8 +38,7 @@ function monthlyWindowDuration(resetAt: string | null | undefined) {
 
 /**
  * Maps the app server's `account/read` billing view to the native usage-limits
- * contract: the monthly Vibe Code allowance becomes a "monthly" window with a
- * reset timestamp. Accounts without a budget (API keys, self-hosted) report
+ * contract, including the optional weekly cap. Accounts without a budget report
  * unsupported plus a console link, like Codex's managed account.
  */
 export function accountViewToUsageLimits(
@@ -59,5 +69,17 @@ export function accountViewToUsageLimits(
     ...(budget.resetAt ? { resetsAt: budget.resetAt } : {}),
     ...monthlyWindowDuration(budget.resetAt),
   };
-  return makeUsageLimits({ checkedAt, windows: [window] });
+  const windows = [window];
+  const week = budget.windows?.find((item) => item.name === "week");
+  if (week)
+    windows.push({
+      id: "vibe-code-weekly",
+      kind: "weekly",
+      label: "Weekly",
+      usedPercent: clampPercent(week.usagePercentage),
+      windowDurationMins: 7 * 24 * 60,
+      ...(payAsYouGo ? { informational: true as const } : {}),
+      ...(week.resetsAt ? { resetsAt: week.resetsAt } : {}),
+    });
+  return makeUsageLimits({ checkedAt, windows });
 }

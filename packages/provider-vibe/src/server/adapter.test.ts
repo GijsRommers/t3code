@@ -242,6 +242,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
   reply?: (method: string, params: Record<string, unknown>) => FakeReply | undefined,
   existingProviderThread?: OrchestrationV2ProviderThread,
   promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
+  refreshLimits: Effect.Effect<ServerProviderUsageLimits | undefined> = Effect.undefined,
 ) {
   const { withSpawner, send, responses, seenRequests, takeRequest } = yield* fakeVibeProcess(reply);
   const instanceId = ProviderInstanceId.make("vibe");
@@ -255,6 +256,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
 
   const rescans: string[] = [];
   const adapter = yield* makeVibeAdapter({
+    refreshLimits,
     onWorkspaceRescan: (cwd) =>
       Effect.sync(() => {
         rescans.push(cwd);
@@ -816,6 +818,37 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       yield* update([{}]);
       yield* vibe.turnStarted("after-updates");
       expect(vibe.rescans).toEqual([host.paths.cwd, host.paths.cwd]);
+    }),
+  );
+
+  it.effect("attaches the exhausted window to a failed turn for scheduled recovery", () =>
+    Effect.gen(function* () {
+      const resetAt = "2099-01-02T00:00:00.000Z";
+      const vibe = yield* openFakeVibe(
+        undefined,
+        undefined,
+        undefined,
+        Effect.succeed({
+          checkedAt: "2099-01-01T00:00:00.000Z",
+          windows: [
+            {
+              id: "vibe-code-weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 100,
+              resetsAt: resetAt,
+            },
+          ],
+        }),
+      );
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      yield* vibe.notify("turn/failed", {
+        turn: { id: "turn-1", status: "failed", error: { code: "usage_limit" } },
+      });
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({
+        status: "failed",
+        failure: { class: "usage_limit", code: "vibe_usage_limit", resetAt },
+      });
     }),
   );
 
@@ -3316,7 +3349,9 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         message: [
           {
             type: "text",
-            text: expect.stringContaining("<t3_code_orchestration_instructions>"),
+            text: expect.stringContaining(
+              "Use `delegate_task` for subagents, including when the child uses your provider and model.",
+            ),
           },
         ],
       });
@@ -3367,7 +3402,9 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         message: [
           {
             type: "text",
-            text: expect.stringContaining("<t3_code_orchestration_instructions>"),
+            text: expect.stringContaining(
+              "Use `delegate_task` for subagents, including when the child uses your provider and model.",
+            ),
           },
         ],
       });

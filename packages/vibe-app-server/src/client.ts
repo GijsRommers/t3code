@@ -140,6 +140,15 @@ const AccountBudgetView = Schema.Struct({
   usagePercentage: Schema.Number,
   resetAt: Schema.optional(Schema.NullOr(Schema.String)),
   paygEnabled: Schema.optional(Schema.Boolean),
+  windows: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        usagePercentage: Schema.Number,
+        resetsAt: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
 });
 const AccountPlanView = Schema.Struct({
   kind: Schema.String,

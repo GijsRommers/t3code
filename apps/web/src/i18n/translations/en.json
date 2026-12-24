@@ -4907,6 +4907,8 @@
   "d476966d0432c477": ["Reset ", ["time"]],
   "48ccf4190b671dc7": ["Resets ", ["time"]],
   "80dfbd830cae1af9": "Reset time unavailable; retry manually",
+  "0324a6cbf2214f3e": "Vibe usage limit reached",
+  "111258ba45c4a78f": "Vibe is rate limited. Try again shortly.",
   "79a3055f03746fc2": "ChatGPT usage limit reached",
   "17c5901350cb0438": "You've reached your workspace's limit for using your ChatGPT plan in other apps.",
   "c91d9833437dbf90": "The reset time has passed. Retry the thread manually.",

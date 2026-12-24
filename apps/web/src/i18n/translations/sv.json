@@ -5159,6 +5159,8 @@
   "d476966d0432c477": ["Återställdes ", ["time"]],
   "48ccf4190b671dc7": ["Återställs ", ["time"]],
   "80dfbd830cae1af9": "Återställningstiden är inte tillgänglig; försök igen manuellt",
+  "0324a6cbf2214f3e": "Användningsgränsen för Vibe har nåtts",
+  "111258ba45c4a78f": "För många anrop till Vibe. Försök igen om en stund.",
   "79a3055f03746fc2": "Användningsgränsen för ChatGPT har nåtts",
   "17c5901350cb0438": "Du har nått arbetsytans gräns för att använda ditt ChatGPT-abonnemang i andra appar.",
   "c91d9833437dbf90": "Återställningstiden har passerat. Försök med tråden igen manuellt.",

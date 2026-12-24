@@ -231,6 +231,14 @@ export const ConfigEffective = Schema.Struct({
     ),
   ),
   narrator_enabled: Schema.optionalKey(Schema.Boolean),
+  mcp_servers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        auth: Schema.optionalKey(Schema.NullOr(Schema.Struct({ type: Schema.String }))),
+      }),
+    ),
+  ),
 });
 export type ConfigEffective = typeof ConfigEffective.Type;
 const ConfigEffectiveReadResult = Schema.Struct({ config: ConfigEffective });
@@ -324,6 +332,19 @@ export const VoiceTranscriptionDelta = Schema.Struct({
 });
 export type VoiceTranscriptionDelta = typeof VoiceTranscriptionDelta.Type;
 
+export const McpState = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      /** `server`, or `connector` for one Mistral hosts. */
+      kind: Schema.String,
+      status: Schema.String,
+      pluginName: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+});
+const McpReadResult = Schema.Struct({ mcp: McpState });
+
 type ServerRequestHandler = (
   method: string,
   params: unknown,
@@ -410,6 +431,12 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
         typed("config/effective/read", ConfigEffectiveReadResult, { sessionId }),
         ({ config }) => config,
       ),
+    mcpRead: (sessionId: string) =>
+      Effect.map(typed("mcp/read", McpReadResult, { sessionId }), ({ mcp }) => mcp),
+    /** Answers once the sign-in ends; `mcp/authUrl` carries its page before that. */
+    mcpLogin: (input: { sessionId: string; name: string }) => request("mcp/login", input),
+    /** Connects every server again. Refused while a turn runs. */
+    mcpRefresh: (sessionId: string) => request("mcp/refresh", { sessionId }),
     configWrite: (input: {
       sessionId: string;
       ops: ReadonlyArray<ConfigWriteOperation>;

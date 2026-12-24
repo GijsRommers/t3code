@@ -236,6 +236,8 @@ const withHarness = <A, E>(
     readonly unrouted?: boolean;
     /** The provider can't connect a server again in its live session. */
     readonly noReconnect?: boolean;
+    /** The provider gets none of T3's servers, so a same-named one there is its own. */
+    readonly ownServersOnly?: true;
     /** Another thread still works on the shared provider session. */
     readonly othersWorking?: boolean;
   },
@@ -259,6 +261,7 @@ const withHarness = <A, E>(
     reconnected: [] as Array<string>,
   };
   const mcpSignIn: ProviderAdapter.ProviderAdapterMcpSignIn = {
+    ...(options.ownServersOnly && { ownServersOnly: true }),
     start: () =>
       Effect.sync(() => {
         calls.native.push("start");
@@ -428,10 +431,14 @@ it.effect("signs a gateway server in through T3, then reopens the idle agent thr
 );
 
 it.effect(
-  "keeps the agent's own sign-in when the gateway is off or T3 can't sign the server in",
+  "keeps the agent's own sign-in when T3 can't sign the server in or the agent has only its own",
   () =>
     Effect.gen(function* () {
-      for (const options of [{ enabled: false }, { enabled: true, t3CantSignIn: true }]) {
+      for (const options of [
+        { enabled: false },
+        { enabled: true, t3CantSignIn: true },
+        { enabled: true, ownServersOnly: true },
+      ] as const) {
         yield* withHarness(options, ({ service, calls }) =>
           Effect.gen(function* () {
             const started = yield* service.start(input);

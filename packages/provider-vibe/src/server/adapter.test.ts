@@ -1,5 +1,8 @@
 import { makeVibeAuth } from "./auth.ts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Stands in for the callback page Vibe opens on its own port.
+import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -52,6 +55,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { VibeSettings } from "../settings.ts";
 import { makeVibeAdapter } from "./adapter.ts";
 import { VibeDriver } from "./driver.ts";
@@ -148,11 +153,13 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     params: Record<string, unknown>;
     process: number;
   }> = [];
+  /** The latest request of each method, for a reply the test sends itself. */
+  const requestIds = new Map<string, unknown>();
   const encoder = new TextEncoder();
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   let activeStdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
+  const send = (message: object) => Queue.offer(activeStdout, frame(message));
   let processCount = 0;
   let turnCount = 0;
   let agentConfig: { agent?: string; autoApprove?: boolean } = {};
@@ -192,6 +199,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
               seenRequests.push({ method, params, process });
+              requestIds.set(method, message["id"]);
               if (method === "session/start" || method === "session/resume") {
                 agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
               }
@@ -253,6 +261,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     send,
     responses,
     seenRequests,
+    requestIds,
     takeRequest,
   };
 });
@@ -264,7 +273,8 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
   promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
   refreshLimits: Effect.Effect<ServerProviderUsageLimits | undefined> = Effect.undefined,
 ) {
-  const { withSpawner, send, responses, seenRequests, takeRequest } = yield* fakeVibeProcess(reply);
+  const { withSpawner, send, responses, seenRequests, requestIds, takeRequest } =
+    yield* fakeVibeProcess(reply);
   const instanceId = ProviderInstanceId.make("vibe");
   const threadId = ThreadId.make("vibe-thread");
   const modelSelection = { instanceId, model: "mistral-large" };
@@ -381,6 +391,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     turnInput,
     responses,
     seenRequests,
+    requestIds,
     takeNextEvent: Queue.take(events),
     takeEvent,
     takeRequest,
@@ -4097,6 +4108,111 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         status: "interrupted",
       });
       expect(vibe.seenRequests.some((request) => request.method === "turn/interrupt")).toBe(false);
+    }),
+  );
+
+  it.effect("signs a Vibe MCP server in and connects it once the turn ends", () =>
+    Effect.gen(function* () {
+      const listener = yield* NodeHttpServer.make(() => NodeHttp.createServer(), {
+        host: "127.0.0.1",
+        port: 0,
+      });
+      const port = listener.address._tag === "UnixPathAddress" ? 0 : listener.address.port;
+      const callback = `http://127.0.0.1:${port}/callback`;
+      const authorizationUrl = `https://linear.example/authorize?${new URLSearchParams({
+        redirect_uri: callback,
+        state: "s1",
+      })}`;
+      let turnRunning = true;
+      let connected = false;
+      const turnConflict = {
+        error: {
+          code: "conflict",
+          message: "A turn is running.",
+          data: { harnessCode: "turn_conflict" },
+        },
+      };
+      const vibe = yield* openFakeVibe((method) => {
+        if (method === "mcp/read") {
+          const source = (name: string, status: string) => ({ name, kind: "server", status });
+          return {
+            result: {
+              mcp: {
+                sources: [
+                  source("linear", connected ? "connected" : "needs_auth"),
+                  source("static-key", "needs_auth"),
+                ],
+              },
+            },
+          };
+        }
+        if (method === "config/effective/read") {
+          return {
+            result: {
+              config: {
+                mcp_servers: [
+                  { name: "linear", auth: { type: "oauth" } },
+                  { name: "static-key", auth: { type: "static" } },
+                ],
+              },
+            },
+          };
+        }
+        if (method === "mcp/login") {
+          return {
+            noReply: true,
+            notifications: [
+              { method: "mcp/authUrl", params: { name: "linear", url: authorizationUrl } },
+            ],
+          };
+        }
+        if (method === "mcp/refresh") {
+          if (turnRunning) return turnConflict;
+          connected = true;
+        }
+        return undefined;
+      });
+      const received: string[] = [];
+      // Vibe answers the login only after its callback page was opened.
+      yield* listener.serve(
+        Effect.gen(function* () {
+          received.push((yield* HttpServerRequest.HttpServerRequest).url);
+          yield* vibe.send({ id: vibe.requestIds.get("mcp/login"), ...turnConflict });
+          return HttpServerResponse.empty();
+        }),
+      );
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const notices = (count: number) =>
+        sessions.startupFailureChanges.pipe(
+          Stream.filter((failures) => failures.length === count),
+          Stream.runHead,
+          Effect.map((failures) => Option.getOrThrow(failures)),
+        );
+      expect(yield* notices(1)).toMatchObject([
+        {
+          name: "linear",
+          signIn: { threadId: vibe.threadId, providerThreadId: vibe.providerThread.id },
+        },
+      ]);
+
+      const mcpSignIn = vibe.runtime.mcpSignIn!;
+      const input = { providerThread: vibe.providerThread, server: "linear" };
+      expect(yield* mcpSignIn.start(input)).toEqual({ authorizationUrl });
+      expect(yield* mcpSignIn.start(input)).toEqual({ authorizationUrl });
+      expect(vibe.seenRequests.filter(({ method }) => method === "mcp/login")).toHaveLength(1);
+
+      yield* Effect.flip(
+        mcpSignIn.complete({ ...input, callbackUrl: `${callback}?code=c1&state=forged` }),
+      );
+      expect(received).toEqual([]);
+      yield* mcpSignIn.complete({ ...input, callbackUrl: `${callback}?code=c1&state=s1` });
+      expect(received).toEqual(["/callback?code=c1&state=s1"]);
+
+      yield* vibe.takeRequest("mcp/refresh");
+      turnRunning = false;
+      yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+      expect(yield* notices(0)).toEqual([]);
+      expect(yield* mcpSignIn.start(input)).toEqual({ authorizationUrl: null });
     }),
   );
 

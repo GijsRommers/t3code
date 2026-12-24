@@ -19,6 +19,12 @@ Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` 
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. If Vibe starts its own subagents instead, open one to follow its work or stop it without stopping the rest. When one finishes after Vibe's turn has ended, the thread continues with its result. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
+## MCP servers
+
+Vibe uses the MCP servers in its own config, not the ones you add in T3 Code. When one that uses OAuth needs you to sign in, open **Settings → Tools**, select **Sign in** next to it, and approve in your browser. If the browser can't open the last page, which is normal on a remote environment, paste that page's address into **Finish sign-in**.
+
+If you sign in while Vibe is working, the server connects when the turn ends. Finish one sign-in before you start another. Vibe receives them all on the same port unless you give a server its own `redirect_port`, and a sign-in you abandon keeps that port for up to 10 minutes.
+
 On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from the MCP servers in your Vibe configuration appear below their tool calls. T3 Code asks before each tool an app runs, because Vibe doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
 
 ## Usage and voice

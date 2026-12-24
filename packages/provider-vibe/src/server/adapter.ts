@@ -106,6 +106,7 @@ import {
 } from "./goals.ts";
 import { VibeHandoffForkCapabilities, VibeProviderCapabilities } from "./capabilities.ts";
 import { makeVibeChildThreads } from "./childThreads.ts";
+import { makeVibeMcpSignIn } from "./mcpSignIn.ts";
 import {
   entryTime,
   isOpenHistoryEntry,
@@ -452,6 +453,18 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       snapshotMcpApp: host.snapshotMcpApp,
       emit,
       onSettled: Effect.suspend(() => flushDeferredTerminal),
+    });
+
+    const mcpSignIn = yield* makeVibeMcpSignIn({
+      instanceId: options.instanceId,
+      threadId: input.threadId,
+      reportStartup: mcpSessions.reportStartup,
+      session: () => {
+        const { client, scope, closing, attachedSessionId: sessionId } = connection;
+        return closing || sessionId === undefined || state.thread === undefined
+          ? undefined
+          : { client, scope, sessionId, providerThreadId: state.thread.id };
+      },
     });
 
     const cancelCallback = Effect.fnUntraced(function* (
@@ -1496,6 +1509,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const record = asRecord(params) ?? {};
       const notificationSessionId = nonEmpty(record["sessionId"]);
       const currentSessionId = sessionIdOf();
+      yield* mcpSignIn.onNotification(method, record);
       if (method === "runtime/updated") {
         if (
           !workspaceCwd ||
@@ -2993,6 +3007,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       attached.fileToolCwd = fileToolCwd;
       attached.unreconciledSessionId = undefined;
       state.adoptingThread = undefined;
+      yield* mcpSignIn.onAttached;
       if (options.onSessionAttached !== undefined) {
         yield* options
           .onSessionAttached(attached.client, () =>
@@ -4632,6 +4647,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           ? undefined
           : { client: connection.client, sessionId: connection.attachedSessionId },
       ),
+      mcpSignIn: mcpSignIn.signIn,
       readThreadSnapshot,
       rollbackThread,
       forkThread,

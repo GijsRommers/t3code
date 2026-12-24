@@ -886,6 +886,8 @@ export interface ProviderAdapterMcpApps {
  * usually a localhost page that may sit on another machine, and finishes here.
  */
 export interface ProviderAdapterMcpSignIn {
+  /** The agent gets none of T3 Code's own servers, so signing T3 Code's copy in can't help it. */
+  readonly ownServersOnly?: true;
   readonly start: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly server: string;

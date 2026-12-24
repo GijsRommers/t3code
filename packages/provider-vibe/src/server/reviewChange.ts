@@ -19,7 +19,7 @@ export class VibeReviewChangeError extends Schema.TaggedError<VibeReviewChangeEr
 }
 
 /** Limits each file first, so a lockfile cannot use up the room for the code after it. */
-export function limitPatch(patch: string): string {
+function limitPatch(patch: string): string {
   let left = MAX_PATCH_CHARS;
   const omitted: Array<string> = [];
   const shown = patch.split(/^(?=diff --git )/m).flatMap((file) => {

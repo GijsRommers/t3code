@@ -12,12 +12,14 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { TERMINAL_TURN_STATUSES, type VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import {
   confirmVibeReadOnly,
+  isUntrustedVibeFolder,
   VIBE_REVIEW_TOOLS,
   readVibeImageAttachments,
   resolveVibeModelId,
   withVibeAppServerClient,
 } from "./appServerSupport.ts";
 import { asRecord, entryText } from "./record.ts";
+import { readVibeReviewChange } from "./reviewChange.ts";
 
 const VIBE_TEXT_GEN_TIMEOUT_MS = 180_000;
 
@@ -52,6 +54,19 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
         request.attachments ?? [],
         host.resolveAttachmentPath,
       ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+      const change = investigate
+        ? yield* readVibeReviewChange(cwd, investigate.baseCommit).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.mapError(
+              (cause) =>
+                new TextGenerationError({
+                  operation,
+                  detail: "Could not read the pull request's changes.",
+                  cause,
+                }),
+            ),
+          )
+        : "";
       const output = yield* withVibeAppServerClient(
         {
           settings,
@@ -66,6 +81,15 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
         (client) =>
           Effect.gen(function* () {
             const reasoningEffort = getModelSelectionStringOptionValue(modelSelection, "thinking");
+            // Vibe trusts everything below a trusted folder, whatever trustWorkspace says, and would
+            // then run the hooks the pull request itself brings.
+            if (investigate && !(yield* isUntrustedVibeFolder(client, cwd))) {
+              return yield* new TextGenerationError({
+                operation,
+                detail:
+                  "Vibe trusts the folder T3 checks pull requests out in, so it could run the pull request's own hooks. Remove that trust in Vibe, or choose another review guide model.",
+              });
+            }
             const started = yield* client.sessionStart({
               kind: "ephemeral",
               agentConfig: {
@@ -94,7 +118,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
             }
             const { turn } = yield* client.turnStart({
               sessionId,
-              message: [{ type: "text", text: prompt }, ...images],
+              message: [{ type: "text", text: prompt + change }, ...images],
             });
             const terminalTurn = yield* waitForTurnTerminal(client, sessionId, turn.id);
             if (terminalTurn.status !== "completed") {

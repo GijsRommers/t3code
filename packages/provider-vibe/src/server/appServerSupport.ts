@@ -416,6 +416,16 @@ export const readVibeImageAttachments = Effect.fn("VibeAppServer.readImageAttach
   );
 });
 
+export const isUntrustedVibeFolder = Effect.fn("VibeAppServer.isUntrustedFolder")(function* (
+  client: VibeAppServer.VibeAppServerClient,
+  cwd: string,
+) {
+  const result = yield* client
+    .request("workspace/trust/status", { cwd })
+    .pipe(Effect.timeout("5 seconds"));
+  return asRecord(result)?.["status"] === "untrusted";
+});
+
 export const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
 export const VIBE_PLAN_TOOLS = [...VIBE_REVIEW_TOOLS, "ask_user_question"];
 

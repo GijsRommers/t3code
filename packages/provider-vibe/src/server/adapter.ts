@@ -14,6 +14,7 @@ import type {
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
+  OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -296,7 +297,7 @@ interface AdapterState {
     | undefined;
   recoveredStop: AdapterState["activeTurn"];
   turnOrdinals: Map<string, number>;
-  childSessions: Map<string, boolean>;
+  childSessions: Map<string, { active: boolean; child: Record<string, unknown> }>;
   observedTurns: Map<
     string,
     { readonly turn: OrchestrationV2ProviderTurn; readonly run: RunIdentity | undefined }
@@ -462,6 +463,169 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       }
     };
 
+    // Spawn completion acknowledges launch. Child status and agent_result belong to
+    // the original spawn even when they arrive during a different parent turn.
+    interface Spawn {
+      task: OrchestrationV2Subagent;
+      turn: OrchestrationV2ProviderTurn;
+      childId: string | undefined;
+      name: string | undefined;
+      hasResult: boolean;
+    }
+    const spawns = new Map<string, Spawn>();
+
+    const publishSpawn = Effect.fnUntraced(function* (
+      entryId: string,
+      task: OrchestrationV2Subagent,
+      turn: OrchestrationV2ProviderTurn,
+    ) {
+      const { threadId, runId, providerThreadId, status, startedAt, completedAt, driver } = task;
+      const common = {
+        threadId,
+        runId,
+        providerThreadId,
+        status,
+        startedAt,
+        completedAt,
+        providerTurnId: turn.id,
+        nativeItemRef: nativeRef(entryId),
+      };
+      yield* emit({ type: "subagent.updated", driver, subagent: task });
+      yield* emit({
+        type: "node.updated",
+        driver,
+        node: {
+          ...common,
+          id: task.id,
+          parentNodeId: task.parentNodeId,
+          rootNodeId: task.parentNodeId,
+          kind: "subagent",
+          countsForRun: false,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+        },
+      });
+      yield* emit({
+        type: "turn_item.updated",
+        driver,
+        turnItem: {
+          ...common,
+          id: idAllocator.derive.turnItemFromProviderItem({
+            driver,
+            providerThreadId: turn.providerThreadId,
+            nativeItemId: entryId,
+          }),
+          nodeId: task.id,
+          parentItemId: null,
+          ordinal: 0,
+          updatedAt: task.updatedAt,
+          type: "subagent",
+          subagentId: task.id,
+          origin: task.origin,
+          driver,
+          providerInstanceId: task.providerInstanceId,
+          childThreadId: null,
+          title: task.title,
+          prompt: task.prompt,
+          result: task.result,
+        },
+      });
+    });
+
+    const applyChild = (spawn: Spawn, value: Record<string, unknown>, now: DateTime.Utc) => {
+      const result = value["type"] === "agent_result";
+      const childId = nonEmpty(value[result ? "childSessionId" : "id"]);
+      const childStatus = asRecord(value["status"]);
+      const raw = result ? value["outcome"] : childStatus?.["type"];
+      const status =
+        raw === "blocked"
+          ? "waiting"
+          : raw === "idle" || raw === "archived" || raw === "closed"
+            ? "completed"
+            : raw;
+      if (
+        status !== "running" &&
+        status !== "waiting" &&
+        status !== "completed" &&
+        status !== "failed" &&
+        status !== "cancelled"
+      )
+        return;
+      if (!result && spawn.hasResult) {
+        const timestamp = entryTime(value, "updatedAt");
+        if (
+          (status !== "running" && status !== "waiting") ||
+          !timestamp ||
+          !DateTime.isGreaterThan(timestamp, spawn.task.updatedAt)
+        )
+          return;
+      }
+      const task = spawn.task;
+      const active = status === "running" || status === "waiting";
+      if (active) spawn.hasResult = false;
+      if (result) spawn.hasResult = true;
+      spawn.childId ??= childId;
+      const model = nonEmpty(asRecord(value["model"])?.["displayName"]) ?? task.model;
+      const answer = result
+        ? (nonEmpty(value["message"]) ?? nonEmpty(value["output"]) ?? null)
+        : active
+          ? null
+          : (nonEmpty(childStatus?.["message"]) ?? task.result);
+      if (
+        task.status === status &&
+        task.result === answer &&
+        task.model === model &&
+        (!spawn.childId || task.nativeTaskRef?.nativeId === spawn.childId)
+      )
+        return;
+      const updatedAt = entryTime(value, "updatedAt") ?? now;
+      spawn.task = {
+        ...task,
+        status,
+        model,
+        result: answer,
+        updatedAt,
+        nativeTaskRef: spawn.childId ? nativeRef(spawn.childId) : task.nativeTaskRef,
+        completedAt: active ? null : updatedAt,
+      };
+    };
+
+    const unique = <T>(matches: T[]) => (matches.length === 1 ? matches[0] : undefined);
+
+    const updateSpawn = Effect.fnUntraced(function* (value: Record<string, unknown>) {
+      const result = value["type"] === "agent_result";
+      const path = nonEmpty(value["agentPath"]);
+      const name = nonEmpty(value["name"]) ?? path?.split("/").at(-1);
+      const childId =
+        nonEmpty(value[result ? "childSessionId" : "id"]) ??
+        (path
+          ? unique(
+              [...state.childSessions].filter(([, { child }]) => child["agentPath"] === path),
+            )?.[0]
+          : undefined);
+      const entries = [...spawns.entries()];
+      const match =
+        (childId && entries.find(([, spawn]) => spawn.childId === childId)) ||
+        unique(entries.filter(([, spawn]) => name && spawn.name === name));
+      if (!match) return;
+      const [entryId, spawn] = match;
+      if (childId && spawn.childId && spawn.childId !== childId) return;
+      if (!childId && path && spawn.childId) {
+        const knownPath = nonEmpty(state.childSessions.get(spawn.childId)?.child["agentPath"]);
+        if (knownPath && knownPath !== path) return;
+      }
+      const previous = spawn.task;
+      const timestamp = entryTime(value, "updatedAt");
+      if (
+        timestamp &&
+        DateTime.isLessThan(timestamp, previous.updatedAt) &&
+        (!result || previous.status === "running" || previous.status === "waiting")
+      )
+        return;
+      applyChild(spawn, value, yield* DateTime.now);
+      if (spawn.task !== previous) yield* publishSpawn(entryId, spawn.task, spawn.turn);
+    });
+
     const projectHistoryEntry = Effect.fnUntraced(function* (
       entry: Record<string, unknown>,
       nativeItemId: string,
@@ -505,6 +669,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         nodeId: observed?.turn.nodeId ?? null,
         providerTurnId: observed?.turn.id ?? null,
       };
+      if (entry["type"] === "agent_result") {
+        yield* updateSpawn(entry);
+        return;
+      }
       const streaming = entry["generationStatus"] === "in_progress";
       const manualCompaction =
         entry["type"] === "checkpoint" &&
@@ -548,6 +716,58 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                   : {}),
               }
             : projected;
+        const detail = asRecord(entry["detail"]);
+        if (
+          observed &&
+          turnItem?.type === "dynamic_tool" &&
+          detail?.["kind"] === "subagent" &&
+          (turnItem.toolName === "agents.spawn" || turnItem.toolName === "subagent.spawn")
+        ) {
+          const previous = spawns.get(nativeItemId);
+          const childId = nonEmpty(detail["childSessionId"]) ?? previous?.childId;
+          const name =
+            nonEmpty(detail["agentName"]) ?? nonEmpty(asRecord(detail["display"])?.["message"]);
+          const args = asRecord(detail["input"]);
+          const task: OrchestrationV2Subagent = {
+            id: idAllocator.derive.nodeFromProviderItem({
+              driver: VIBE_PROVIDER,
+              nativeItemId: turnItem.id,
+            }),
+            threadId,
+            runId: attribution.runId,
+            parentNodeId: observed.turn.nodeId,
+            origin: "provider_native",
+            createdBy: "agent",
+            driver: VIBE_PROVIDER,
+            providerInstanceId: options.instanceId,
+            providerThreadId: state.thread.id,
+            childThreadId: null,
+            nativeTaskRef: nativeRef(childId ?? nativeItemId),
+            prompt: nonEmpty(args?.["task"]) ?? "",
+            title: name ?? nonEmpty(args?.["agent"]) ?? turnItem.title,
+            model: previous?.task.model ?? null,
+            status: turnItem.status === "completed" ? "idle" : turnItem.status,
+            result: turnItem.status === "failed" ? (nonEmpty(turnItem.output) ?? null) : null,
+            startedAt: entryTime(entry, "createdAt") ?? previous?.task.startedAt ?? timestamp,
+            completedAt: turnItem.status === "completed" ? null : turnItem.completedAt,
+            updatedAt: timestamp,
+          };
+          if (previous?.hasResult) return;
+          const child = childId
+            ? state.childSessions.get(childId)?.child
+            : name && ![...spawns].some(([id, other]) => id !== nativeItemId && other.name === name)
+              ? unique(
+                  [...state.childSessions.values()].filter(({ child }) => child["name"] === name),
+                )?.child
+              : undefined;
+          const spawn = { task, turn: observed.turn, childId, name, hasResult: false };
+          if (child) applyChild(spawn, child, timestamp);
+          spawns.set(nativeItemId, spawn);
+          if (!previous || !Equal.equals(previous.task, spawn.task)) {
+            yield* publishSpawn(nativeItemId, spawn.task, spawn.turn);
+          }
+          return;
+        }
         if (turnItem?.type === "compaction" && turnItem.status === "completed") {
           state.instructionsDelivered = { orchestration: false, device: false, browser: false };
         }
@@ -708,7 +928,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const historyReloadLock = yield* Semaphore.make(1);
     const notificationProjectionLock = yield* Semaphore.make(1);
     const hasLiveChild = () =>
-      [...state.childSessions.values()].includes(true) ||
+      [...state.childSessions.values()].some(({ active }) => active) ||
       [...state.callbackByRequest.values()].some(({ sessionId }) => sessionId !== sessionIdOf());
     const historyNotificationEntryId = (method: string, record: Record<string, unknown>) =>
       method === "history/entryUpdated"
@@ -769,9 +989,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const child = asRecord(value);
       const id = nonEmpty(child?.["id"]);
       const status = asRecord(child?.["status"])?.["type"];
-      if (!id) return;
+      if (!id || !child) return;
+      const previous = state.childSessions.get(id)?.child;
+      const previousTime = previous && entryTime(previous, "updatedAt");
+      const timestamp = entryTime(child, "updatedAt");
+      if (previousTime && timestamp && DateTime.isLessThan(timestamp, previousTime)) return;
       const active = status === "running" || status === "blocked";
-      state.childSessions.set(id, active);
+      state.childSessions.set(id, { active, child });
+      yield* updateSpawn(child);
       if (!active && status !== undefined) {
         for (const [requestId, request] of state.callbackByRequest) {
           if (request.sessionId === id && !request.responding) {
@@ -2275,6 +2500,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         state.activeTurn = undefined;
         state.recoveredStop = undefined;
         state.observedTurns.clear();
+        spawns.clear();
         state.turnOrdinals.clear();
         state.childSessions.clear();
         historyReloads.clear();
@@ -2385,6 +2611,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           persistedTurn,
         );
         if (runningTurn.id !== trackedTurnId) yield* projectSnapshotEntries(runningTurn.id);
+      }
+      if (spawns.size > 0) {
+        for (const entry of state.entries.values()) {
+          if (entry["type"] === "agent_result" && !entry["turnId"]) yield* updateSpawn(entry);
+        }
       }
       let replayed = 0;
       for (const event of adoption.notifications) {
@@ -3427,7 +3658,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               pending.responding = false;
               if (pending.closedAt)
                 yield* cancelCallback(responseInput.requestId, pending.closedAt);
-              if (state.childSessions.get(sessionId) === false) {
+              if (state.childSessions.get(sessionId)?.active === false) {
                 yield* cancelCallback(responseInput.requestId, yield* DateTime.now);
               }
               yield* flushDeferredTerminal;
@@ -3654,6 +3885,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           for (const entry of retainedHistory) {
             const id = nonEmpty(entry["id"]);
             if (id) rememberHistoryEntry(id, entry);
+          }
+          for (const [id, spawn] of spawns) {
+            if (!state.turnOrdinals.has(spawn.turn.nativeTurnRef?.nativeId ?? ""))
+              spawns.delete(id);
           }
           for (const nativeTurnId of state.observedTurns.keys()) {
             if (!state.turnOrdinals.has(nativeTurnId)) state.observedTurns.delete(nativeTurnId);

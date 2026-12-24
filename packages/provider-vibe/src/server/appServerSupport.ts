@@ -416,6 +416,36 @@ export const readVibeImageAttachments = Effect.fn("VibeAppServer.readImageAttach
   );
 });
 
+export const isUntrustedVibeFolder = Effect.fn("VibeAppServer.isUntrustedFolder")(function* (
+  client: VibeAppServer.VibeAppServerClient,
+  cwd: string,
+) {
+  const result = yield* client
+    .request("workspace/trust/status", { cwd })
+    .pipe(Effect.timeout("5 seconds"));
+  return asRecord(result)?.["status"] === "untrusted";
+});
+
+export const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
+
+export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(function* (
+  client: VibeAppServer.VibeAppServerClient,
+  sessionId: string,
+  allowed: ReadonlyArray<string>,
+) {
+  const result = yield* client
+    .request("runtime/read", { sessionId })
+    .pipe(Effect.timeout("5 seconds"));
+  const runtime = asRecord(asRecord(result)?.["runtime"]);
+  const tools = runtime?.["tools"];
+  return (
+    runtime?.["bypassToolPermissions"] === false &&
+    Array.isArray(tools) &&
+    tools.some((tool) => asRecord(tool)?.["name"] === "read_file") &&
+    tools.every((tool) => allowed.includes(nonEmpty(asRecord(tool)?.["name"]) ?? ""))
+  );
+});
+
 /**
  * Maps T3's runtime policy to Vibe's agent (permission mode). `full-access`
  * requests `autoApprove`. Vibe's managed configuration can keep approvals enabled.
@@ -425,8 +455,9 @@ export function vibeAgentForRuntimeMode(runtimeMode: RuntimeMode): {
   readonly autoApprove: boolean;
 } {
   switch (runtimeMode) {
-    case "approval-required":
     case "auto":
+      return { agent: "smart-approve", autoApprove: false };
+    case "approval-required":
       return { agent: "ask", autoApprove: false };
     case "auto-accept-edits":
       return { agent: "accept-edits", autoApprove: false };

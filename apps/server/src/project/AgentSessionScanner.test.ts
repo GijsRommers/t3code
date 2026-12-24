@@ -639,6 +639,148 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect("imports Vibe sessions through its app server without resuming them", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const vibeHome = yield* makeTempDir("t3code-vibe-home-");
+        const workspace = yield* makeTempDir("t3code-workspace-vibe-");
+        const scratch = path.join(vibeHome, "scratch", "chat");
+        yield* fileSystem.makeDirectory(scratch, { recursive: true });
+
+        const session = (id: string, overrides = {}) => ({
+          id,
+          rootSessionId: id,
+          title: null,
+          createdAt: nowMs - 60_000,
+          updatedAt: nowMs - 1_000,
+          cwd: workspace,
+          ...overrides,
+        });
+        const entry = (index: number, role: string, text: string, overrides = {}) => ({
+          id: `entry-${index}`,
+          type: "message",
+          role,
+          createdAt: nowMs - 50_000 + index,
+          content: [{ type: "text", text }],
+          ...overrides,
+        });
+        // Newest page first, each page oldest first, as Vibe pages history.
+        const history = [
+          [
+            ...Array.from({ length: 199 }, (_, index) =>
+              entry(index + 10, "user", `Turn ${index}`),
+            ),
+            { id: "reasoning", type: "reasoning", text: "Hidden", createdAt: nowMs },
+            entry(300, "assistant", "Dropped", { outcome: { type: "discarded" } }),
+            entry(301, "assistant", "Latest", { createdAt: nowMs + 60_000 }),
+          ],
+          [
+            entry(1, "system", "System"),
+            entry(2, "user", "Fix the build\nplease"),
+            entry(3, "assistant", "Done"),
+          ],
+        ];
+        const replies = {
+          "session/list": [
+            // Vibe names a fork's source as its root, and leaves subagents out.
+            [session("long"), session("fork", { rootSessionId: "long", title: "Forked" })],
+            [
+              session("legacy", { rootSessionId: null, title: "Renamed" }),
+              session("chat", { cwd: scratch }),
+            ],
+          ],
+          "session/history/list": history,
+        };
+        const binaryPath = path.join(vibeHome, "vibe-app-server");
+        const requestLog = path.join(vibeHome, "requests.log");
+        yield* fileSystem.writeFileString(
+          binaryPath,
+          `#!${process.execPath}
+const replies = ${encodeTranscriptRecord(replies)};
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  require("node:fs").appendFileSync(${encodeTranscriptRecord(requestLog)}, method + "\\n");
+  const page = Number(params.cursor ?? params.page?.cursor ?? 0);
+  const result =
+    method === "initialize"
+      ? { serverInfo: { name: "vibe", version: "3.2.9" } }
+      : method === "session/read"
+        ? { state: { session: { id: params.sessionId, model: "devstral-2", updatedAt: 1 } } }
+        : { items: replies[method][page], nextCursor: page === 0 ? "1" : null };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});
+`,
+          { mode: 0o755 },
+        );
+        const input = {
+          claudeHomePath,
+          codexHomePath,
+          providerInstances: {
+            [ProviderInstanceId.make("vibe")]: {
+              driver: ProviderDriverKind.make("vibe"),
+              enabled: true,
+              environment: [{ name: "VIBE_HOME", value: vibeHome, sensitive: false }],
+              config: { binaryPath },
+            },
+          },
+        };
+
+        const scan = yield* runScan(input);
+        expect(scan.candidates).toMatchObject([
+          { path: workspace, sources: ["vibe"], threadCount: 3 },
+        ]);
+
+        const outcomes = yield* runRecentThreadOutcomes({ ...input, workspaceRoot: workspace });
+        const imported = outcomes.flatMap((outcome) =>
+          outcome._tag === "Importable" ? [outcome] : [],
+        );
+        const long = imported.find(({ thread }) => thread.providerSessionId === "long")!;
+        expect(imported.map(({ thread }) => thread.title).toSorted()).toEqual([
+          "Fix the build",
+          "Forked",
+          "Renamed",
+        ]);
+        expect(long.thread).toMatchObject({
+          source: "vibe",
+          model: "devstral-2",
+          omittedMessageCount: 2,
+        });
+        expect(long.thread.messages).toHaveLength(200);
+        expect(long.thread.messages[0]!.text).toBe("Fix the build\nplease");
+        expect(long.thread.messages.at(-1)).toEqual({
+          role: "assistant",
+          text: "Latest",
+          createdAt: "2026-08-24T11:59:59.000Z",
+        });
+
+        // An unchanged session is recognized from the listing alone.
+        const again = yield* Effect.gen(function* () {
+          const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+          return yield* scanner
+            .recentThreads(
+              workspace,
+              imported.map(({ source }) => source),
+            )
+            .pipe(Stream.runCollect);
+        }).pipe(Effect.provide(layerScannerTest(input)));
+        expect(Array.from(again, ({ _tag }) => _tag)).toEqual([
+          "AlreadyImported",
+          "AlreadyImported",
+          "AlreadyImported",
+        ]);
+        const requests = (yield* fileSystem.readFileString(requestLog)).trim().split("\n");
+        expect(new Set(requests)).toEqual(
+          new Set(["initialize", "session/list", "session/read", "session/history/list"]),
+        );
+      }),
+    );
+
     it.effect("drops candidates whose directory no longer exists", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

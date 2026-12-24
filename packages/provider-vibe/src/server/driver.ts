@@ -17,6 +17,7 @@ import type { VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import { makeVibeAuth } from "./auth.ts";
 import { makeVibeTextGeneration } from "./textGeneration.ts";
 import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -97,7 +98,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       driverKind: DRIVER_KIND,
       instanceId,
     });
-    const stampIdentity = withInstanceIdentity({
+    const stampInstance = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER_KIND,
       displayName,
@@ -129,6 +130,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     );
 
     const account = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+    const smartApprove = yield* Ref.make(false);
     const rescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(rescans));
     const providerScope = yield* Effect.scope;
@@ -152,8 +154,26 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       }
       return undefined;
     }, accountReadLock.withPermits(1));
+    const auth = yield* makeVibeAuth({
+      instanceId,
+      settings: effectiveConfig,
+      environment: processEnv,
+      cwd,
+      onChanged: Ref.set(account, undefined).pipe(
+        Effect.andThen(Effect.suspend(() => snapshot.refresh)),
+        Effect.ignore,
+      ),
+    });
+
+    const stampIdentity: typeof stampInstance = (draft) =>
+      stampInstance({
+        ...draft,
+        setup: { canAuthenticate: auth !== undefined, canInstall: false },
+      });
     const checkProvider = readLiveAccount().pipe(
-      Effect.andThen(checkVibeProviderStatus(effectiveConfig, processEnv, cwd, account)),
+      Effect.andThen(
+        checkVibeProviderStatus(effectiveConfig, processEnv, cwd, account, smartApprove),
+      ),
       Effect.map(stampIdentity),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
@@ -268,6 +288,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           }
         }),
       },
+      ...(auth ? { auth } : {}),
       workspaceRescans: Stream.fromQueue(rescans),
       snapshotForCwd: (workspaceCwd) =>
         !effectiveConfig.enabled
@@ -295,6 +316,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
             ),
       orchestrationAdapter,
       textGeneration,
+      investigatesCheckout: true,
       voiceTranscription: yield* makeVibeVoiceTranscription({
         cwd,
         settings: effectiveConfig,

@@ -346,7 +346,7 @@ function setup() {
   state.config = Atom.make(null).pipe(Atom.keepAlive);
   state.candidates = Atom.make<ReadonlyArray<AgentSessionProjectCandidate>>([
     candidate("/projects/first"),
-    candidate("/projects/second"),
+    candidate("/projects/second", { sources: ["vibe"] }),
   ]).pipe(Atom.keepAlive);
   state.createProject
     .mockReset()
@@ -400,6 +400,8 @@ it("reads no agent history until Find my projects is pressed, which can also all
     },
   });
   await vi.waitFor(() => button("Import 2 projects and start"));
+  await click("Review all 2");
+  expect(document.querySelector('[role="img"][aria-label="Mistral Vibe"]')).not.toBeNull();
 });
 
 it("completes accepted imports when permission is revoked after the final server write", async () => {

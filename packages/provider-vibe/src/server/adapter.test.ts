@@ -1,3 +1,4 @@
+import { makeVibeAuth } from "./auth.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -46,6 +47,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -55,6 +57,7 @@ import { VibeDriver } from "./driver.ts";
 import { withVibeAppServerClient } from "./appServerSupport.ts";
 import { readVibeUsage, vibeUsageReader } from "./usage.ts";
 import { makeVibeTextGeneration } from "./textGeneration.ts";
+import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   buildInitialVibeProviderSnapshot,
   checkVibeProviderStatus,
@@ -151,8 +154,12 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
   const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
   let processCount = 0;
   let turnCount = 0;
-  const spawner = ChildProcessSpawner.make(() =>
+  const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
+      if (ChildProcess.isStandardCommand(command) && command.command === "git") {
+        return yield* realSpawner.spawn(command);
+      }
       const process = ++processCount;
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
@@ -1069,6 +1076,11 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
                   },
                 };
           }
+          if (method === "agents/list")
+            // Vibe 3.2.9 answers this for the host only, never for a session.
+            return params["sessionId"] === undefined
+              ? { result: { approvalPolicies: raceLive ? [] : [{ name: "smart-approve" }] } }
+              : { error: { code: "method_not_found", message: "Method not found: agents/list" } };
           if (method === "session/start") probeSessions.push(params["kind"]);
           if (method === "session/delete") probeSessions.push(params["sessionId"]);
           if (method === "account/read") {
@@ -1125,6 +1137,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         const raced = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cached).pipe(
           withSpawner,
         );
+        expect(healthy.supportedRuntimeModes).toContain("auto");
+        expect(raced.supportedRuntimeModes).not.toContain("auto");
         expect(raced.usageLimits?.windows[0]?.usedPercent).toBe(30);
         expect(methods).toEqual([
           "initialize",
@@ -1136,6 +1150,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "identity/read",
           "session/ready/wait",
           "config/read",
+          "agents/list",
           "session/delete",
           "initialize",
           "config/read",
@@ -1144,9 +1159,75 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "identity/read",
           "session/ready/wait",
           "config/read",
+          "agents/list",
           "session/delete",
         ]);
+        // A probe without an answer keeps the last confirmed Auto; an answer without it drops Auto.
+        const offered = yield* Ref.make(true);
+        const checkModes = checkVibeProviderStatus(
+          settings,
+          {},
+          process.cwd(),
+          cached,
+          offered,
+        ).pipe(
+          withSpawner,
+          Effect.map((snapshot) => snapshot.supportedRuntimeModes?.includes("auto")),
+        );
+        configFails = true;
+        expect(yield* checkModes).toBe(true);
+        configFails = false;
+        expect(yield* checkModes).toBe(false);
       }),
+  );
+
+  it.effect("uses Vibe device login and refreshes credentials only after completion", () =>
+    Effect.gen(function* () {
+      const { withSpawner, seenRequests } = yield* fakeVibeProcess((method) => {
+        if (method === "setup/status") return { result: { oidcEnabled: true } };
+        if (method === "setup/oidc-start") return { result: { attemptId: "attempt" } };
+        if (method === "setup/oidc-poll") return { result: { status: "completed" } };
+        if (method === "setup/logout") return logoutReply;
+        return undefined;
+      });
+      let logoutReply: FakeReply = { result: { signedOut: true } };
+      let changes = 0;
+      const options = {
+        instanceId: ProviderInstanceId.make("vibe"),
+        settings: decodeSettings({}),
+        environment: {},
+        cwd: process.cwd(),
+        onChanged: Effect.sync(() => {
+          changes++;
+        }),
+      };
+      expect(
+        yield* makeVibeAuth({ ...options, environment: { MISTRAL_API_KEY: "test" } }).pipe(
+          withSpawner,
+        ),
+      ).toBeUndefined();
+      const auth = yield* makeVibeAuth(options).pipe(withSpawner);
+      if (!auth) throw new Error("Missing Vibe sign-in");
+      yield* auth.start("owner");
+      const result = yield* auth.subscribe("owner").pipe(
+        Stream.filter((s) => s.phase === "succeeded" || s.phase === "failed"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(result).phase).toBe("succeeded");
+      expect(seenRequests.find((r) => r.method === "setup/oidc-poll")?.params).toEqual({
+        attemptId: "attempt",
+      });
+      expect(changes).toBe(1);
+      expect((yield* auth.logout(Effect.void)).message).toBe("Signed out.");
+      expect(changes).toBe(2);
+      logoutReply = { result: { signedOut: false } };
+      expect((yield* auth.logout(Effect.void)).phase).toBe("idle");
+      logoutReply = { result: { signedOut: true, envVarStillSet: "OTHER_KEY" } };
+      expect((yield* auth.logout(Effect.void)).message).toContain("OTHER_KEY");
+      logoutReply = { error: { code: "internal_error", message: "keyring locked" } };
+      expect((yield* auth.logout(Effect.void).pipe(Effect.flip)).operation).toBe("logout");
+      expect(changes).toBe(5);
+    }),
   );
 
   it.effect("refreshes the allowance on the attached session and keeps the last good sample", () =>
@@ -1212,6 +1293,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       yield* snapshot.refresh;
       yield* snapshot.refreshUsage!();
       expect(accountReads).toEqual([]);
+      expect((yield* snapshot.getSnapshot).auth.status).toBe("unauthenticated");
       signInRequired = false;
       yield* snapshot.refresh;
       expect(yield* readUsage).toBe(25);
@@ -2043,6 +2125,73 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           expect(yield* takeRequest("session/delete")).toEqual({ sessionId: "native-session" });
         }
       }),
+  );
+
+  it.effect("gives a review guide the change itself and refuses a folder Vibe trusts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const git = (...args: ReadonlyArray<string>) =>
+        spawnAndCollect("git", ChildProcess.make("git", args, { cwd })).pipe(
+          Effect.map(({ stdout }) => stdout.trim()),
+        );
+      const commit = (subject: string) =>
+        git("-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", subject);
+      yield* git("init", "-q");
+      yield* fs.writeFileString(`${cwd}/a.lock`, "old\n");
+      yield* git("add", ".");
+      yield* commit("base");
+      const baseCommit = yield* git("rev-parse", "HEAD");
+      yield* fs.writeFileString(`${cwd}/a.lock`, "generated line\n".repeat(20_000));
+      yield* fs.writeFileString(`${cwd}/z.ts`, "export const answer = 42;\n");
+      yield* git("add", ".");
+      yield* commit("add the answer");
+
+      let trust = "trusted";
+      const { withSpawner, seenRequests, takeRequest } = yield* fakeVibeProcess((method) => {
+        if (method === "workspace/trust/status") return { result: { status: trust } };
+        if (method === "runtime/read") {
+          return {
+            result: {
+              runtime: {
+                bypassToolPermissions: false,
+                tools: [{ name: "read_file" }, { name: "grep" }],
+              },
+            },
+          };
+        }
+        if (method === "session/read") {
+          return sessionReply({ turns: [nativeTurn("turn-1", "completed")] });
+        }
+        if (method === "session/history/list") {
+          return { result: { items: [assistantMessage("reply", "turn-1", '{"stops":[]}')] } };
+        }
+        return undefined;
+      });
+      const generation = yield* makeVibeTextGeneration(decodeSettings({}), {}).pipe(withSpawner);
+      const guide = generation.generateReviewGuide({
+        cwd,
+        projectCwd: cwd,
+        number: 1,
+        title: "Add the answer",
+        description: "",
+        baseBranch: "main",
+        baseCommit,
+        settledReview: "",
+        modelSelection: { instanceId: ProviderInstanceId.make("vibe"), model: "mistral-large" },
+      });
+      expect((yield* Effect.flip(guide)).detail).toContain("Vibe trusts the folder");
+      expect(seenRequests.some(({ method }) => method === "session/start")).toBe(false);
+
+      trust = "untrusted";
+      expect((yield* guide).stops).toEqual([]);
+      const { message } = yield* takeRequest("turn/start");
+      const prompt = (message as ReadonlyArray<{ text: string }>)[0]!.text;
+      // The lockfile is cut short, and the code after it still arrives whole.
+      expect(prompt).toContain("add the answer");
+      expect(prompt).toContain("+export const answer = 42;");
+      expect(prompt.length).toBeLessThan(60_000);
+    }),
   );
 
   it.effect.each(["versioned", "unversioned"] as const)(

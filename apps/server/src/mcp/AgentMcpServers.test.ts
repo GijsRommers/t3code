@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -10,7 +10,7 @@ import * as Path from "effect/Path";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentMcpServers from "./AgentMcpServers.ts";
-import { parseClaudeJson, parseCodexToml } from "./AgentMcpServers.ts";
+import { parseClaudeJson, parseCodexToml, parseVibeToml } from "./AgentMcpServers.ts";
 
 it("brings references along and leaves written secrets for the user", () => {
   const [server] = parseClaudeJson(
@@ -417,6 +417,69 @@ it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does",
         "custom-claude/.claude.json": JSON.stringify({
           mcpServers: { "custom-home": { command: "echo" } },
         }),
+      },
+    );
+    assert.deepStrictEqual(names, ["custom-home"]);
+  }),
+);
+
+it("imports Vibe argv and static auth without copying written credentials", () => {
+  const servers = parseVibeToml(`
+    [[mcp_servers]]
+    name = "local"
+    transport = "stdio"
+    command = ["node", "server.js"]
+    args = ["--stdio"]
+    env = { SECRET = "private" }
+    [[mcp_servers]]
+    name = "line"
+    transport = "stdio"
+    command = "npx -y '@my/server' \\"/a b\\""
+    args = ["--stdio"]
+    [[mcp_servers]]
+    name = "remote"
+    transport = "streamable-http"
+    url = "https://example.com/mcp"
+    [mcp_servers.auth]
+    type = "static"
+    api_key_env = "TOKEN"
+    headers = { X-Key = "private" }
+  `);
+  expect(servers).toMatchObject([
+    { transport: { command: "node", args: ["server.js", "--stdio"] }, valuesToEnter: ["SECRET"] },
+    { transport: { command: "npx", args: ["-y", "@my/server", "/a b", "--stdio"] } },
+    {
+      transport: {
+        headers: [
+          { name: "X-Key", value: "" },
+          { name: "Authorization", value: "Bearer ${TOKEN}" },
+        ],
+      },
+      valuesToEnter: ["X-Key header"],
+    },
+  ]);
+  expect(JSON.stringify(servers)).not.toContain("private");
+});
+
+it.effect("reads the config of an enabled Vibe instance from its own ~/ home", () =>
+  Effect.gen(function* () {
+    const names = yield* serverNamesWith(
+      () => ({
+        providerInstances: {
+          [ProviderInstanceId.make("vibe")]: {
+            driver: ProviderDriverKind.make("vibe"),
+            enabled: true,
+            environment: [{ name: "VIBE_HOME", value: "~/custom-vibe", sensitive: false }],
+          },
+          [ProviderInstanceId.make("codex")]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          },
+        },
+      }),
+      {
+        "custom-vibe/config.toml":
+          '[[mcp_servers]]\nname = "custom-home"\ntransport = "stdio"\ncommand = "echo"\n',
       },
     );
     assert.deepStrictEqual(names, ["custom-home"]);

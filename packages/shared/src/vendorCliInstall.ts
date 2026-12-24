@@ -19,6 +19,13 @@ const VENDOR_CLI_INSTALL_COMMANDS = {
     posix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     windows: "irm https://antigravity.google/cli/install.ps1 | iex",
   },
+  vibe: {
+    binary: "vibe-app-server",
+    posix: "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
+    // Mistral has no Windows script; its docs install uv, which only new terminals find on PATH.
+    windows:
+      'if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { irm https://astral.sh/uv/install.ps1 | iex; $env:Path += ";$HOME\\.local\\bin" }; uv tool install --python 3.14 --upgrade mistral-vibe',
+  },
 } as const;
 
 export type VendorCliInstallDriver = keyof typeof VENDOR_CLI_INSTALL_COMMANDS;
@@ -37,6 +44,11 @@ export function vendorCliInstallCommand(
 
 export function vendorCliBinary(driver: VendorCliInstallDriver): string {
   return VENDOR_CLI_INSTALL_COMMANDS[driver].binary;
+}
+
+/** The command that answers `--version`: Vibe's app server refuses the flag, its CLI takes it. */
+export function vendorCliVersionBinary(driver: VendorCliInstallDriver): string {
+  return driver === "vibe" ? "vibe" : vendorCliBinary(driver);
 }
 
 /**
@@ -63,6 +75,7 @@ function vendorCliInstallDirectory(
   const localAppData = read("LOCALAPPDATA") ?? `${profile}\\AppData\\Local`;
   switch (driver) {
     case "claudeAgent":
+    case "vibe":
       return `${profile}\\.local\\bin`;
     case "codex":
       return `${localAppData}\\Programs\\OpenAI\\Codex\\bin`;

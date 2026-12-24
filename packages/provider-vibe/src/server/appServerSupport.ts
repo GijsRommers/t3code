@@ -11,7 +11,10 @@ import {
   vibeModelEnvironmentVariableKey,
   type VibeSettings,
 } from "../settings.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import { vibeApprovalResult, vibeCallback, vibeQuestionResult } from "./callbacks.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 import * as Deferred from "effect/Deferred";
@@ -335,7 +338,7 @@ export const resolveVibeInstanceEnvironment: typeof mergeProviderInstanceEnviron
         .filter(([name]) => name.toUpperCase() !== "MISTRAL_API_KEY")
         .map(([name, value]) => [vibeModelEnvironmentVariableKey(name), value]),
     ),
-  );
+  ).pipe(Effect.flatMap((merged) => withVendorCliInstallPath(merged)));
 
 export function buildVibeEnvironment(
   settings: VibeAppServerSettings | null | undefined,

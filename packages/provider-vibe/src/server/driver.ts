@@ -106,6 +106,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       continuationGroupKey: continuationIdentity.continuationKey,
     });
     const effectiveConfig = { ...config, enabled } satisfies VibeSettings;
+    const canInstall = ["", "vibe-app-server"].includes(config.binaryPath.trim());
     // Vibe ships as the PyPI package `mistral-vibe`; only an installer proven to own the effective
     // `vibe-app-server` binary (uv's receipt, Homebrew's keg) gets an executable update command.
     const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
@@ -168,7 +169,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     const stampIdentity: typeof stampInstance = (draft) =>
       stampInstance({
         ...draft,
-        setup: { canAuthenticate: auth !== undefined, canInstall: false },
+        setup: { canAuthenticate: auth !== undefined, canInstall },
       });
     const checkProvider = readLiveAccount().pipe(
       Effect.andThen(

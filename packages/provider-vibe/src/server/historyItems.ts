@@ -1,10 +1,14 @@
 import { PlanId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2PlanStep,
+  OrchestrationV2ProviderTurn,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2WebSearchResult,
 } from "@t3tools/contracts/orchestrationV2";
+
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 
 import { asRecord, nonBlank } from "./record.ts";
 
@@ -71,6 +75,36 @@ export function vibeEffectSettled(entry: Record<string, unknown>): boolean {
     status !== undefined && status !== "pending" && status !== "running" && status !== "blocked"
   );
 }
+
+export const entryTime = (
+  entry: Record<string, unknown>,
+  key: "createdAt" | "updatedAt" | "startedAt" | "completedAt",
+) => {
+  const millis = entry[key];
+  return typeof millis === "number" ? Option.getOrNull(DateTime.make(millis)) : null;
+};
+
+export const isOpenHistoryEntry = (entry: Record<string, unknown>) =>
+  entry["type"] === "effect"
+    ? !vibeEffectSettled(entry)
+    : (entry["type"] === "message" || entry["type"] === "reasoning") &&
+      entry["generationStatus"] === "in_progress";
+
+export const settledHistoryEntry = (
+  entry: Record<string, unknown>,
+  turn: Pick<OrchestrationV2ProviderTurn, "status"> & { readonly completedAt: DateTime.Utc },
+) => ({
+  ...entry,
+  ...(entry["type"] === "effect"
+    ? {
+        state: {
+          ...asRecord(entry["state"]),
+          status: turn.status === "interrupted" ? "cancelled" : turn.status,
+        },
+      }
+    : { generationStatus: "completed" }),
+  updatedAt: DateTime.toEpochMillis(turn.completedAt),
+});
 
 function todoSteps(value: unknown): OrchestrationV2PlanStep[] | undefined {
   if (!Array.isArray(value)) return undefined;

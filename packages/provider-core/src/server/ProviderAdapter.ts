@@ -1051,6 +1051,14 @@ export interface ProviderAdapterSessionRuntime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly modelSelection: ModelSelection;
   }) => Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * Applies a new permission mode to a running process, so work already under way follows it. Only
+   * for providers with `supportsRuntimeModeSwitchInSession`; others pick it up on the next turn.
+   */
+  readonly applyRuntimeMode?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runtimeMode: RuntimeMode;
+  }) => Effect.Effect<void, ProviderAdapterError>;
   /** Renames the provider's native session while its process is running; otherwise the next turn does. */
   readonly applyThreadTitle?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;

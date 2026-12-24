@@ -1253,6 +1253,17 @@ export function isOrchestrationV2WorkActive(
   return status === "pending" || status === "running" || status === "waiting";
 }
 
+/** Whether Stop can reach one native subagent without stopping the whole turn. */
+export function canStopNativeSubagent(
+  subagent: Pick<OrchestrationV2Subagent, "driver" | "childThreadId">,
+): boolean {
+  return (
+    subagent.driver === "claudeAgent" ||
+    // Servers that could not stop Vibe subagents did not link a thread to them either.
+    (subagent.driver === "vibe" && subagent.childThreadId !== null)
+  );
+}
+
 export const OrchestrationV2CheckpointScope = Schema.Struct({
   id: CheckpointScopeId,
   threadId: ThreadId,

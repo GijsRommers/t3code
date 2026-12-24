@@ -24,6 +24,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -2543,6 +2544,188 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         providerTurnId: providerTurn.id,
       });
     }),
+  );
+
+  const childSessionUpdate = (id: string, type: string) =>
+    notification("session/childSessionUpdated", {
+      childSession: {
+        id,
+        name: id,
+        status: { type, activeTurnId: type === "running" ? `${id}-turn` : null },
+      },
+    });
+  const spawnEntry = (id: string, turnId: string) => ({
+    id: `spawn-${id}`,
+    turnId,
+    type: "effect",
+    detail: { kind: "subagent", toolName: "agents.spawn", agentName: id, childSessionId: id },
+    state: { status: "completed" },
+  });
+
+  it.effect("opens a thread per Vibe subagent and stops one without the other", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      yield* vibe.notify("turn/started", { turn: nativeTurn("turn-1", "in_progress") });
+      const childThreadIds: ThreadId[] = [];
+      for (const id of ["one", "two"]) {
+        yield* vibe.send(childSessionUpdate(id, "running"));
+        // Vibe reuses entry ids across sessions, and can report a child before its spawn.
+        yield* vibe.send({
+          method: "history/entryAdded",
+          params: {
+            sessionId: id,
+            entry: assistantMessage("answer", `${id}-turn`, `From ${id}`, "in_progress"),
+          },
+        });
+        yield* vibe.notify("history/entryAdded", { entry: spawnEntry(id, "turn-1") });
+        const { appThread } = yield* vibe.takeEvent("app_thread.created");
+        childThreadIds.push(appThread.id);
+        expect(appThread.lineage).toMatchObject({
+          parentThreadId: vibe.threadId,
+          relationshipToParent: "subagent",
+        });
+        expect(
+          (yield* vibe.takeEvent("message.updated", (e) => e.message.threadId === appThread.id))
+            .message,
+        ).toMatchObject({ role: "assistant", text: `From ${id}`, streaming: true });
+        expect((yield* vibe.takeEvent("subagent.updated")).subagent.childThreadId).toBe(
+          appThread.id,
+        );
+      }
+      expect(new Set(childThreadIds).size).toBe(2);
+      yield* vibe.send({
+        method: "history/entryUpdated",
+        params: { sessionId: "one", ...appendText("answer", ", more") },
+      });
+      expect((yield* vibe.takeEvent("message.updated")).message).toMatchObject({
+        threadId: childThreadIds[0],
+        text: "From one, more",
+      });
+
+      const stopping = yield* vibe.runtime.stopSubagent!({
+        providerThread: vibe.providerThread,
+        nativeTaskId: "one",
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      expect(yield* vibe.takeRequest("turn/interrupt")).toEqual({
+        sessionId: "one",
+        expectedTurnId: "one-turn",
+      });
+      yield* vibe.send(childSessionUpdate("one", "idle"));
+      expect(yield* Fiber.join(stopping)).toMatchObject({ status: "cancelled" });
+      expect(
+        (yield* vibe.takeEvent("message.updated", (e) => !e.message.streaming)).message.threadId,
+      ).toBe(childThreadIds[0]);
+      expect((yield* vibe.takeEvent("node.updated")).node).toMatchObject({
+        threadId: childThreadIds[0],
+        status: "cancelled",
+      });
+      expect(vibe.seenRequests.filter((r) => r.method === "turn/interrupt")).toHaveLength(1);
+      expect(yield* vibe.runtime.hasPendingBackgroundWork!).toBe(true);
+    }),
+  );
+
+  it.effect.each(["finishes", "is stopped"] as const)(
+    "handles a Vibe subagent that %s after its parent turn",
+    (ending) =>
+      Effect.gen(function* () {
+        const offers =
+          yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+        const vibe = yield* openFakeVibe().pipe(
+          Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+            offer: (request) => Queue.offer(offers, request),
+            take: Effect.never,
+          }),
+        );
+        yield* vibe.runtime.startTurn(vibe.turnInput(1));
+        yield* vibe.notify("turn/started", { turn: nativeTurn("turn-1", "in_progress") });
+        yield* vibe.send(childSessionUpdate("one", "running"));
+        yield* vibe.notify("history/entryAdded", { entry: spawnEntry("one", "turn-1") });
+        yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+        const { providerTurnId } = yield* vibe.takeEvent("turn.terminal");
+        if (ending === "is stopped") {
+          yield* vibe.runtime.interruptTurn({
+            providerThread: vibe.providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          });
+          expect(yield* vibe.takeRequest("turn/interrupt")).toMatchObject({ sessionId: "one" });
+          yield* vibe.send(childSessionUpdate("one", "idle"));
+        }
+        yield* vibe.notify("history/entryAdded", {
+          entry: {
+            id: "result",
+            type: "agent_result",
+            childSessionId: "one",
+            outcome: ending === "finishes" ? "completed" : "cancelled",
+            output: "Found it",
+          },
+        });
+        yield* vibe.takeEvent("subagent.updated", (e) => e.subagent.result === "Found it");
+        if (ending === "is stopped") {
+          // The wake is offered right after the subagent update, before any later notification.
+          yield* vibe.send(childSessionUpdate("two", "running"));
+          yield* vibe.runtime.applyThreadTitle!({
+            providerThread: vibe.providerThread,
+            title: "Settled",
+          });
+          expect(yield* Queue.size(offers)).toBe(0);
+          return;
+        }
+        const wake = yield* Queue.take(offers);
+        expect(wake).toMatchObject({ threadId: vibe.threadId, delivery: "message_text" });
+        const isCurrent = wake.dispatchIfCurrent!(Effect.void).pipe(Effect.map(Option.isSome));
+        expect(yield* isCurrent).toBe(true);
+        // A new turn already carries the result.
+        yield* vibe.runtime.startTurn(vibe.turnInput(2));
+        expect(yield* isCurrent).toBe(false);
+      }),
+  );
+
+  it.effect.each([true, false])(
+    "applies a stricter mode while Vibe works, or ends the session (confirmed: %s)",
+    (confirmed) =>
+      Effect.gen(function* () {
+        let confirms = confirmed;
+        const vibe = yield* openFakeVibe((method, params) =>
+          method !== "session/approvalPolicy/update"
+            ? undefined
+            : confirms
+              ? {
+                  result: {
+                    runtime: {
+                      bypassToolPermissions: false,
+                      activeApprovalPolicy: { name: params["approvalPolicy"] },
+                    },
+                  },
+                }
+              : { error: { code: "method_not_found", message: "Unknown method" } },
+        );
+        yield* vibe.runtime.startTurn(vibe.turnInput(1));
+        const ended = yield* Effect.forkChild(Effect.exit(Stream.runDrain(vibe.runtime.events)), {
+          startImmediately: true,
+        });
+        yield* vibe.runtime.applyRuntimeMode!({
+          providerThread: vibe.providerThread,
+          runtimeMode: "approval-required",
+        });
+        expect(yield* vibe.takeRequest("session/approvalPolicy/update")).toEqual({
+          sessionId: "native-session",
+          approvalPolicy: "ask",
+        });
+        if (confirmed) {
+          // An unconfirmed looser mode only leaves Vibe asking, so the work goes on.
+          confirms = false;
+          yield* vibe.runtime.applyRuntimeMode!({
+            providerThread: vibe.providerThread,
+            runtimeMode: "full-access",
+          });
+          expect(yield* vibe.takeRequest("session/approvalPolicy/update")).toMatchObject({
+            approvalPolicy: "auto-approve",
+          });
+          expect(ended.pollUnsafe()).toBeUndefined();
+        } else expect((yield* Fiber.join(ended))._tag).toBe("Failure");
+      }),
   );
 
   it.effect("matches same-name Vibe children by path and ignores stale snapshots", () =>

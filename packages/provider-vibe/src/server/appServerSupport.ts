@@ -477,6 +477,28 @@ export function vibeAgentForRuntimeMode(runtimeMode: RuntimeMode): {
   }
 }
 
+/** Why a Vibe runtime reply does not prove the permission mode T3 asked for. */
+export function vibePermissionProblem(
+  agent: ReturnType<typeof vibeAgentForRuntimeMode>,
+  response: unknown,
+): VibeFullAccessUnavailableError | VibeModeUnavailableError | undefined {
+  const runtime = asRecord(asRecord(response)?.["runtime"]);
+  const bypasses = runtime?.["bypassToolPermissions"];
+  const policy = asRecord(runtime?.["activeApprovalPolicy"])?.["name"];
+  if (agent.autoApprove)
+    return bypasses === true ? undefined : new VibeFullAccessUnavailableError();
+  if (bypasses === true)
+    return new VibeModeUnavailableError({
+      detail:
+        "Your Vibe settings skip all approvals. Turn off bypass_tool_permissions in Vibe, or choose Full access.",
+    });
+  return bypasses === false && (policy === undefined || policy === agent.agent)
+    ? undefined
+    : new VibeModeUnavailableError({
+        detail: "Vibe did not confirm the permission mode. Try again.",
+      });
+}
+
 interface VibeAppServerSpawnInput {
   readonly settings: VibeAppServerSettings | null | undefined;
   /** The session's cwd: the thread's checkout when it owns a worktree. */

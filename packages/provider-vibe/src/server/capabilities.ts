@@ -6,7 +6,7 @@ export const VibeProviderCapabilities = {
     supportsMultipleProviderThreadsPerSession: false,
     supportsModelSwitchInSession: true,
     supportsProviderSwitchingViaHandoff: true,
-    supportsRuntimeModeSwitchInSession: false,
+    supportsRuntimeModeSwitchInSession: true,
     pendingRequestsSurviveRestart: false,
   },
   threads: {
@@ -65,10 +65,10 @@ export const VibeProviderCapabilities = {
   },
   subagents: {
     supportsSubagents: true,
-    exposesSubagentThreadIds: false,
+    exposesSubagentThreadIds: true,
     emitsSubagentLifecycle: true,
-    canWaitForSubagents: false,
-    canCloseSubagents: false,
+    canWaitForSubagents: true,
+    canCloseSubagents: true,
     canForkSubagentThread: false,
   },
   context: {

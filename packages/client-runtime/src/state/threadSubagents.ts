@@ -1,6 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import type { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  canStopNativeSubagent,
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -262,7 +263,7 @@ export function resolveSubagentStopTarget(
   }
   if (
     subagent.origin === "provider_native" &&
-    subagent.driver === "claudeAgent" &&
+    canStopNativeSubagent(subagent) &&
     subagent.runId !== null &&
     subagent.nativeTaskRef?.strength === "strong" &&
     subagent.nativeTaskRef.nativeId !== null

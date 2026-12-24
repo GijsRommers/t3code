@@ -57,6 +57,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerThreadId: ProviderThreadId,
     modelSelection: ModelSelection,
   }),
+  Schema.Struct({ type: Schema.Literal("provider-session.apply-runtime-mode") }),
   Schema.Struct({
     type: Schema.Literal("provider-session.apply-thread-title"),
     title: Schema.String,
@@ -165,6 +166,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
   "provider-session.apply-model-selection",
+  "provider-session.apply-runtime-mode",
   "provider-session.apply-thread-title",
   "provider-turn.start",
   "provider-turn.interrupt",
@@ -182,6 +184,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "runtime-request.respond": "control",
   "provider-session.detach": "control",
   "provider-session.apply-model-selection": "control",
+  "provider-session.apply-runtime-mode": "control",
   "provider-session.apply-thread-title": "control",
   "delegated-tasks.stop": "control",
   "provider-turn.start": "turns",

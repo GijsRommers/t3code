@@ -698,14 +698,17 @@ const agentLock = (environment: ToolsEnvironment, projectSelected: boolean): Too
   managedLock(environment, "disabledAgentMcpServers");
 
 /**
- * Whether T3 can keep agents from loading their own copy. Only Claude and Codex sessions apply the
- * switch, and Codex splits config keys on every dot, so it can't name a server with one.
+ * Whether T3 can keep agents from loading their own copy. Only Claude, Codex and Vibe sessions apply
+ * the switch, and Codex splits config keys on every dot, so it can't name a server with one.
  */
 const canTurnCopyOff = ({ settings }: ToolsEnvironment, copy: AgentMcpServer) =>
   settings !== null &&
   !isT3McpServer(settings, copy.name) &&
   copy.sources.some(
-    ({ driver }) => driver === "claudeAgent" || (driver === "codex" && !copy.name.includes(".")),
+    ({ driver }) =>
+      driver === "claudeAgent" ||
+      driver === "vibe" ||
+      (driver === "codex" && !copy.name.includes(".")),
   );
 
 export type ToolAction =

@@ -18,6 +18,7 @@ import {
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
 import { expandHomePath, expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
+import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -250,11 +251,12 @@ export function parseVibeToml(text: string): ReadonlyArray<FoundMcpServer> {
     const { name, transport, ...entry } = server;
     if (typeof name !== "string" || !name.trim()) return [];
     if (transport === "stdio") {
-      const command = entry.command;
-      if (Array.isArray(command)) {
-        entry.command = command[0];
-        entry.args = [...command.slice(1), ...(Array.isArray(entry.args) ? entry.args : [])];
-      }
+      // Vibe takes a whole command line here, as an array or as one string it splits like a shell.
+      const argv = Array.isArray(entry.command)
+        ? entry.command
+        : tokenizeCliArgs(stringOf(entry.command));
+      entry.command = argv[0];
+      entry.args = [...argv.slice(1), ...(Array.isArray(entry.args) ? entry.args : [])];
       if (typeof entry.command !== "string") return [];
     } else if (transport === "http" || transport === "streamable-http") {
       if (typeof entry.url !== "string" || "command" in entry) return [];

@@ -432,6 +432,11 @@ it("imports Vibe argv and static auth without copying written credentials", () =
     args = ["--stdio"]
     env = { SECRET = "private" }
     [[mcp_servers]]
+    name = "line"
+    transport = "stdio"
+    command = "npx -y '@my/server' \\"/a b\\""
+    args = ["--stdio"]
+    [[mcp_servers]]
     name = "remote"
     transport = "streamable-http"
     url = "https://example.com/mcp"
@@ -442,6 +447,7 @@ it("imports Vibe argv and static auth without copying written credentials", () =
   `);
   expect(servers).toMatchObject([
     { transport: { command: "node", args: ["server.js", "--stdio"] }, valuesToEnter: ["SECRET"] },
+    { transport: { command: "npx", args: ["-y", "@my/server", "/a b", "--stdio"] } },
     {
       transport: {
         headers: [

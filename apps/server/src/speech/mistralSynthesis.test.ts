@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
@@ -329,5 +330,51 @@ effectIt.effect("fails a catalog that still has a page token after twenty pages"
     expect(pages).toBe(20);
     expect(catalog.models).toEqual([]);
     expect(catalog.error).toBeTruthy();
+  }),
+);
+
+effectIt.effect("reports a Mistral spending reset without forwarding private diagnostics", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService();
+    yield* service.setKey("mistral", Redacted.make("speech-key"));
+    const speech = catalogFetch(() =>
+      Response.json({ code: 2312, message: "Private workspace" }, { status: 402 }),
+    );
+    const upstream: typeof fetch = async (input, init) => {
+      if (String(input) !== "https://api.mistral.ai/v1/billing/spending-limits/me")
+        return speech(input, init);
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer speech-key");
+      return Response.json({
+        blocked: {
+          api: { reason: "spend_limit_workspace", limit: { resets_at: "2099-01-02T03:04:05Z" } },
+        },
+      });
+    };
+    const error = yield* Effect.flip(collectAudio(service, upstream));
+    expect(error).toMatchObject({ mistralIssue: "spending", retryAt: "2099-01-02T03:04:05.000Z" });
+    expect(error.message).not.toContain("Private workspace");
+    expect(error.message).toContain("spending-limits");
+  }),
+);
+
+effectIt.effect("uses Retry-After for Mistral throttling without assuming a monthly reset", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService();
+    yield* service.setKey("mistral", Redacted.make("speech-key"));
+    const upstream = catalogFetch(() =>
+      Response.json(
+        { code: 1300 },
+        {
+          status: 429,
+          headers: { "retry-after": "120" },
+        },
+      ),
+    );
+    const now = yield* Clock.currentTimeMillis;
+    const error = yield* Effect.flip(collectAudio(service, upstream));
+    if (error._tag !== "SpeechSynthesisError") throw error;
+    expect(error.mistralIssue).toBe("throttle");
+    expect(Date.parse(error.retryAt ?? "")).toEqual(now + 120000);
   }),
 );

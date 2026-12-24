@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { EnvironmentId, NonNegativeInt } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
-import { CloudSpeechProvider } from "./speech.ts";
+import { CloudSpeechProvider, MistralErrorFields, mistralIssueMessage } from "./speech.ts";
 /** Hosted read-aloud APIs. OpenAI is left out: its speech models shut down on 6 January 2027. */
 export const CloudSpeechSynthesisProvider = Schema.Literals([
   "xai",
@@ -276,6 +276,7 @@ export class SpeechSynthesisError extends Schema.TaggedError<SpeechSynthesisErro
   "SpeechSynthesisError",
   {
     provider: SpeechSynthesisErrorProvider,
+    ...MistralErrorFields,
     cause: Schema.optionalKey(Schema.Defect()),
     reason: Schema.Literals([
       "missing-key",
@@ -291,6 +292,8 @@ export class SpeechSynthesisError extends Schema.TaggedError<SpeechSynthesisErro
   { httpApiStatus: 422 },
 ) {
   override get message() {
+    if (this.provider === "mistral" && this.mistralIssue)
+      return mistralIssueMessage(this.mistralIssue, this.retryAt);
     if (this.provider === "vibe") {
       switch (this.reason) {
         case "missing-key":

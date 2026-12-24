@@ -421,6 +421,20 @@ export function isAgentMcpServerInT3(
 }
 
 /**
+ * Whether T3 can keep agents from loading their own copy. Only Claude, Codex and Vibe sessions apply
+ * the switch, and Codex splits config keys on every dot, so it can't name a server with one.
+ */
+export const canTurnAgentMcpServerOff = (
+  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides">,
+  { name, sources }: AgentMcpServer,
+): boolean =>
+  !isT3McpServer(settings, name) &&
+  sources.some(
+    ({ driver }) =>
+      driver === "claudeAgent" || driver === "vibe" || (driver === "codex" && !name.includes(".")),
+  );
+
+/**
  * Whether the user picks how a command server starts in Claude sessions: `null` when the gateway
  * is off, since Claude then starts them all.
  */

@@ -56,6 +56,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import {
   agentMcpServerList,
   ALL_AGENTS,
+  canTurnAgentMcpServerOff,
   classifyMcpServerGroup,
   configOf,
   formatAgentSourcesCompact,
@@ -1016,31 +1017,39 @@ function AgentMcpServerRows({
   const ownSettings = settings ?? NO_AGENT_SERVER_SETTINGS;
   const configs = ownSettings.mcpServers;
   // The dimmed row and "Turn on" carry the off state; status text would widen the action column.
-  const turnedOff = (name: string) => (
+  const agentSwitch = (name: string, off: boolean) => (
     <EditControl lockedReason={switchLockedReason} disabledReason={editDisabledReason}>
       <Button
         size="sm"
-        variant="outline"
-        aria-label={gt`Turn ${{ server: name }} back on for agents in T3 Code`}
+        variant={off ? "outline" : "ghost"}
+        aria-label={
+          off
+            ? gt`Turn ${{ server: name }} back on for agents in T3 Code`
+            : gt`Turn off ${{ server: name }} for agents in T3 Code`
+        }
         disabled={!canSwitch || switchLockedReason !== undefined}
         onClick={() => {
           if (perServerUpdates) {
             void updateSettings({
               environmentId,
-              input: { patch: { setAgentMcpServerOff: { name, off: false } } },
+              input: { patch: { setAgentMcpServerOff: { name, off: !off } } },
             });
             return;
           }
           void writeAgentMcpServerOff(
             environmentId,
             ownSettings.disabledAgentMcpServers,
-            { server: name, off: false },
+            { server: name, off: !off },
             (disabledAgentMcpServers) =>
               updateSettings({ environmentId, input: { patch: { disabledAgentMcpServers } } }),
           );
         }}
       >
-        <T context="lets agents load an MCP server again">Turn on</T>
+        {off ? (
+          <T context="lets agents load an MCP server again">Turn on</T>
+        ) : (
+          <T context="stops agents loading an MCP server">Turn off</T>
+        )}
       </Button>
     </EditControl>
   );
@@ -1051,7 +1060,8 @@ function AgentMcpServerRows({
       description={
         <T>
           Servers from your agents' own configs. Adding one copies it to T3 Code without changing
-          their files.
+          their files. Turning one off stops Claude, Codex and Mistral Vibe from loading it in T3
+          Code. Other agents still do.
         </T>
       }
       headerAction={filter}
@@ -1211,9 +1221,12 @@ function AgentMcpServerRows({
                 </SharedTooltipTrigger>
               </div>
 
-              <div className="col-start-2 row-span-3 row-start-1 flex items-center justify-end @min-[42rem]/tools-table:col-start-4 @min-[42rem]/tools-table:row-span-1">
+              <div className="col-start-2 row-span-3 row-start-1 flex items-center justify-end gap-1.5 @min-[42rem]/tools-table:col-start-4 @min-[42rem]/tools-table:row-span-1">
+                {!off && canTurnAgentMcpServerOff(ownSettings, server)
+                  ? agentSwitch(server.name, false)
+                  : null}
                 {off ? (
-                  turnedOff(server.name)
+                  agentSwitch(server.name, true)
                 ) : added ? (
                   <SharedTooltipTrigger
                     render={
@@ -1269,7 +1282,7 @@ function AgentMcpServerRows({
               <McpServerTitle name={name} icon={undefined} command={false} dimmed />
             </div>
             <div className="col-start-2 row-start-1 flex items-center justify-end @min-[42rem]/tools-table:col-start-4">
-              {turnedOff(name)}
+              {agentSwitch(name, true)}
             </div>
           </div>
         ))}

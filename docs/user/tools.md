@@ -17,6 +17,11 @@ into T3 Code's list, so every agent gets it. `${NAME}` references come along; ke
 written into the agent's config don't, so the form asks for them again. T3 Code never changes those
 files. A server that signs in with OAuth needs signing in again in T3 Code.
 
+**Turn off** stops Claude, Codex and Mistral Vibe from loading a server from their own config in T3
+Code. Outside T3 Code they still load it, and **Turn on** brings it back. The other agents have no
+way to leave out one server, so they keep loading it. The button is missing for a server only they
+use, and for one T3 Code has under the same name, which T3 Code's own list controls.
+
 If the file isn't valid JSON or holds a value T3 Code can't read, T3 Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.
 

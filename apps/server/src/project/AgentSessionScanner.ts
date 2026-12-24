@@ -33,8 +33,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Pull from "effect/Pull";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -58,6 +60,7 @@ import {
   createTranscriptJsonSelector,
   TranscriptJsonLimitError,
 } from "./AgentSessionJson.ts";
+import * as VibeSessions from "@t3tools/provider-vibe/server/sessions";
 
 const TRANSCRIPT_PREFIX_BYTES = 32 * 1024;
 
@@ -86,7 +89,7 @@ const MAX_CODEX_SESSION_INDEX_BYTES = 1024 * 1024;
 const MAX_CODEX_PROJECT_ROOT_ROWS = 100_000;
 
 const MAX_TRANSCRIPTS_PER_SOURCE = 5000;
-const SOURCE_CONCURRENCY = 3;
+const SOURCE_CONCURRENCY = 4;
 
 const MAX_DISCOVERY_OPERATIONS_PER_SOURCE = MAX_TRANSCRIPTS_PER_SOURCE * 4;
 const MAX_METADATA_BYTES_PER_SOURCE = 64 * 1024 * 1024;
@@ -101,6 +104,8 @@ const MAX_IMPORT_HISTORY_BYTES = 32 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORT_TRANSCRIPTS = 100;
 const MAX_IMPORT_RECORDS = 100_000;
+const VIBE_LIST_DEADLINE = "20 seconds";
+const VIBE_READ_DEADLINE = "30 seconds";
 
 /**
  * open() of a file under macOS privacy protection waits on a consent prompt
@@ -301,7 +306,32 @@ interface RawCandidate {
     readonly filePath: string;
     readonly mtimeMs: number | null;
     readonly projectRoots?: ReadonlyArray<string> | undefined;
+    readonly vibe?: VibeSource;
   }>;
+}
+
+/** A Vibe session is read through Vibe's app server, so its transcript is not a file. */
+interface VibeSource {
+  readonly installation: VibeSessions.VibeInstallation;
+  readonly session: VibeSessions.VibeSession;
+}
+
+interface SourceHome {
+  readonly homePath: string;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly vibe?: VibeSessions.VibeInstallation;
+}
+
+/** Vibe's stand-in for file identity: a session is unchanged while its update time is. */
+function vibeIdentity(session: VibeSessions.VibeSession): ReturnType<typeof transcriptIdentity> {
+  return {
+    filePath: `vibe-session:${session.id}`,
+    size: 0,
+    mtimeMs: session.updatedAtMs,
+    device: 0,
+    inode: null,
+    birthtimeMs: session.createdAtMs,
+  };
 }
 
 interface TranscriptCandidate {
@@ -612,7 +642,9 @@ function deriveTitle(source: AgentSessionSource, text: string): string | undefin
       ? text.replace(CODEX_TITLE_PREAMBLE, "")
       : source === "claudeAgent"
         ? text.replace(CLAUDE_TITLE_PREAMBLE, "")
-        : piRequestText(text)
+        : source === "pi"
+          ? piRequestText(text)
+          : text
   ).replace(WAKE_ENVELOPE, "$1");
   const line = request.trim().split("\n", 1)[0] ?? "";
   return graphemePrefix(line, 100).trim() || undefined;
@@ -1103,6 +1135,7 @@ function sameTranscriptIdentity(left: TranscriptIdentity, right: TranscriptIdent
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const processRunner = yield* ProcessRunner.ProcessRunner;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Concurrent client imports must not hold multiple selected-history budgets.
   const importReadLock = yield* Semaphore.make(1);
   const path = yield* Path.Path;
@@ -2113,11 +2146,8 @@ export const make = Effect.gen(function* () {
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
 
-    const bySource = new Map<
-      AgentSessionSource,
-      Array<{ homePath: string; providerInstanceId: ProviderInstanceId }>
-    >();
-    for (const source of ["claudeAgent", "codex", "pi"] as const) {
+    const bySource = new Map<AgentSessionSource, Array<SourceHome>>();
+    for (const source of ["claudeAgent", "codex", "pi", "vibe"] as const) {
       const instances: Array<{
         readonly instanceId: ProviderInstanceId;
         readonly config: ProviderInstanceConfig;
@@ -2144,7 +2174,7 @@ export const make = Effect.gen(function* () {
         const rightDefault = right.instanceId === source ? 0 : 1;
         return leftDefault - rightDefault;
       });
-      const homes: Array<{ homePath: string; providerInstanceId: ProviderInstanceId }> = [];
+      const homes: Array<SourceHome> = [];
       const seenHomes = new Set<string>();
       for (const { instanceId, config: instance } of instances) {
         const environmentHome = (name: "CLAUDE_CONFIG_DIR" | "CODEX_HOME") => {
@@ -2155,7 +2185,19 @@ export const make = Effect.gen(function* () {
         };
 
         let homePath: string;
-        if (source === "pi") {
+        let vibe: VibeSessions.VibeInstallation | undefined;
+        if (source === "vibe") {
+          const installation = yield* VibeSessions.resolveVibeInstallation(
+            instance,
+            hostEnvironment,
+          ).pipe(
+            Effect.provideService(HostProcess.HomeDirectory, homeDir),
+            Effect.provideService(Path.Path, path),
+          );
+          if (installation === null) continue;
+          vibe = installation;
+          homePath = installation.homePath;
+        } else if (source === "pi") {
           const environment = yield* mergeProviderInstanceEnvironment(
             instance.environment,
             hostEnvironment,
@@ -2193,12 +2235,72 @@ export const make = Effect.gen(function* () {
         const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
         if (seenHomes.has(homeKey)) continue;
         seenHomes.add(homeKey);
-        homes.push({ homePath, providerInstanceId: instanceId });
+        homes.push({
+          homePath,
+          providerInstanceId: instanceId,
+          ...(vibe === undefined ? {} : { vibe }),
+        });
       }
 
       bySource.set(source, homes);
     }
     return bySource;
+  });
+
+  const connectVibe = (installation: VibeSessions.VibeInstallation) =>
+    VibeSessions.connectVibe(installation).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+
+  const collectVibeCandidates = Effect.fn("AgentSessionScanner.collectVibeCandidates")(function* (
+    homes: ReadonlyArray<SourceHome>,
+  ) {
+    const candidates: Array<RawCandidate> = [];
+    let truncated = false;
+    for (const { homePath, providerInstanceId, vibe: installation } of homes) {
+      // Vibe creates its home when it starts, so don't start it where it was never used.
+      if (installation === undefined || Option.isNone(yield* statOption(homePath))) continue;
+      const listed = yield* connectVibe(installation).pipe(
+        Effect.flatMap((client) =>
+          VibeSessions.listVibeSessions(client, MAX_TRANSCRIPTS_PER_SOURCE),
+        ),
+        Effect.scoped,
+        Effect.timeout(VIBE_LIST_DEADLINE),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not list Vibe sessions", { homePath, cause }).pipe(
+            Effect.as({ sessions: [], truncated: false }),
+          ),
+        ),
+      );
+      truncated ||= listed.truncated;
+      // Chats without a project run in a folder Vibe makes for each of them.
+      const scratchDirs = [homePath, yield* realPathOf(homePath)].map((home) =>
+        normalizeForWorktreeMatch(path.join(home, "scratch"), foldWorktreeCase),
+      );
+      const byCwd = Map.groupBy(
+        listed.sessions.filter(({ cwd }) => {
+          const directory = normalizeForWorktreeMatch(cwd, foldWorktreeCase);
+          return !scratchDirs.some((scratchDir) => directory.startsWith(scratchDir));
+        }),
+        ({ cwd }) => cwd,
+      );
+      for (const [cwd, sessions] of byCwd) {
+        candidates.push({
+          cwd,
+          source: "vibe",
+          providerInstanceId,
+          homePath,
+          threadCount: sessions.length,
+          lastActiveAtMs: Math.max(...sessions.map(({ updatedAtMs }) => updatedAtMs)),
+          transcripts: sessions.map((session) => ({
+            filePath: vibeIdentity(session).filePath,
+            mtimeMs: session.updatedAtMs,
+            vibe: { installation, session },
+          })),
+        });
+      }
+    }
+    return { candidates, truncated, metadataTruncated: false };
   });
 
   const collectCandidates = Effect.fn("AgentSessionScanner.collectCandidates")(function* () {
@@ -2222,8 +2324,9 @@ export const make = Effect.gen(function* () {
     // Sources share no budget or state, so their file I/O overlaps; results keep source order.
     const collectSource = Effect.fnUntraced(function* (
       source: AgentSessionSource,
-      homes: ReadonlyArray<{ homePath: string; providerInstanceId: ProviderInstanceId }>,
+      homes: ReadonlyArray<SourceHome>,
     ) {
+      if (source === "vibe") return yield* collectVibeCandidates(homes);
       let truncated = false;
       const transcriptCandidates: Array<TranscriptCandidate> = [];
       const discover =
@@ -2527,6 +2630,68 @@ export const make = Effect.gen(function* () {
       (source) => `${source.providerInstanceId}\0${source.filePath}`,
     );
     const importedSessions = new Set<string>();
+    // Started for the first session that needs it, then shared until the import stream ends.
+    const scope = yield* Effect.scope;
+    const vibeClients = new Map<
+      string,
+      Option.Option<Effect.Success<ReturnType<typeof connectVibe>>>
+    >();
+    const vibeClient = Effect.fnUntraced(function* (installation: VibeSessions.VibeInstallation) {
+      const known = vibeClients.get(installation.homePath);
+      if (known !== undefined) return known;
+      const client = yield* connectVibe(installation).pipe(
+        Scope.provide(scope),
+        Effect.timeout(VIBE_LIST_DEADLINE),
+        Effect.tapError((cause) => Effect.logWarning("Could not start Vibe", { cause })),
+        Effect.option,
+      );
+      vibeClients.set(installation.homePath, client);
+      return client;
+    });
+    const readVibeThread = Effect.fn("AgentSessionScanner.readVibeThread")(function* (
+      providerInstanceId: ProviderInstanceId,
+      { installation, session }: VibeSource,
+    ) {
+      const client = yield* vibeClient(installation);
+      if (Option.isNone(client)) return "unreadable" as const;
+      const read = yield* VibeSessions.readVibeSession(client.value, session, {
+        messages: MAX_IMPORTED_MESSAGES,
+        records: MAX_IMPORT_RECORDS,
+        bytes: MAX_IMPORT_HISTORY_BYTES,
+      }).pipe(
+        Effect.timeout(VIBE_READ_DEADLINE),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not read a Vibe session", {
+            sessionId: session.id,
+            cause,
+          }).pipe(Effect.as("unreadable" as const)),
+        ),
+      );
+      if (read === "unreadable" || read === "limit") return read;
+      if (read.messages.length === 0) return "empty" as const;
+      if (!read.hasUserMessage) return "nothing-to-import" as const;
+      const isoTime = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+      const messages = read.messages.map(({ role, text, createdAtMs }) => ({
+        role,
+        text,
+        createdAt: isoTime(createdAtMs),
+      }));
+      const request = messages.find(({ role }) => role === "user")?.text ?? "";
+      return {
+        thread: {
+          source: "vibe",
+          providerInstanceId,
+          providerSessionId: session.id,
+          title: session.title ?? deriveTitle("vibe", request) ?? "Imported thread",
+          model: read.model,
+          createdAt: isoTime(session.createdAtMs ?? read.messages[0]!.createdAtMs),
+          updatedAt: isoTime(read.updatedAtMs),
+          messages,
+          omittedMessageCount: read.omittedMessageCount,
+        } satisfies AgentSessionThread,
+        identity: vibeIdentity({ ...session, updatedAtMs: read.updatedAtMs }),
+      };
+    });
     const codexThreadNamesByHome = new Map<string, ReadonlyMap<string, string>>();
     let bytesRemaining = MAX_IMPORT_BYTES;
     const decompressionBudget = { bytesRemaining: MAX_IMPORT_BYTES };
@@ -2629,11 +2794,19 @@ export const make = Effect.gen(function* () {
           if (completed === undefined && (transcriptsRemaining === 0 || bytesRemaining === 0)) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "limit" });
           }
-          const stats = yield* statOption(transcript.filePath);
-          if (Option.isNone(stats) || stats.value.type !== "File") {
-            return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "unreadable" });
+          let identity: ReturnType<typeof transcriptIdentity>;
+          if (transcript.vibe !== undefined) {
+            identity = vibeIdentity(transcript.vibe.session);
+          } else {
+            const stats = yield* statOption(transcript.filePath);
+            if (Option.isNone(stats) || stats.value.type !== "File") {
+              return Option.some<AgentSessionRecentThread>({
+                _tag: "Skipped",
+                reason: "unreadable",
+              });
+            }
+            identity = transcriptIdentity(transcript.filePath, stats.value);
           }
-          const identity = transcriptIdentity(transcript.filePath, stats.value);
           const completedSource = completed?.find(
             (source) =>
               source.provider === candidate.source && sameTranscriptIdentity(source, identity),
@@ -2655,6 +2828,25 @@ export const make = Effect.gen(function* () {
               decompressionBudget.bytesRemaining === 0)
           ) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: "limit" });
+          }
+          if (transcript.vibe !== undefined) {
+            const read = yield* readVibeThread(candidate.providerInstanceId, transcript.vibe);
+            if (read === "empty") return Option.none<AgentSessionRecentThread>();
+            if (typeof read === "string") {
+              return Option.some<AgentSessionRecentThread>({ _tag: "Skipped", reason: read });
+            }
+            transcriptsRemaining -= 1;
+            return Option.some<AgentSessionRecentThread>({
+              _tag: "Importable",
+              thread: read.thread,
+              source: {
+                ...read.identity,
+                provider: "vibe",
+                providerInstanceId: candidate.providerInstanceId,
+                providerSessionId: read.thread.providerSessionId,
+              },
+              worktree: yield* rootWorktree(path.resolve(expandHomePath(candidate.cwd, homeDir))),
+            });
           }
           bytesRemaining -= identity.size;
           const snapshot = yield* readTranscript(

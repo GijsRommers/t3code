@@ -17,7 +17,7 @@ import { type ManagedPolicySummary, isManagedSettingPath } from "@t3tools/contra
 import type { McpGatewayServer, McpGatewayServers } from "@t3tools/contracts/provider";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
-import { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -49,6 +49,7 @@ import {
 import type { AtomCommandResult } from "./state/runtime.ts";
 import { type createServerEnvironmentAtoms, writeAgentMcpServerOff } from "./state/server.ts";
 import {
+  canTurnAgentMcpServerOff,
   configOf,
   type EnvironmentMcpFailures,
   GATEWAY_OFF_MESSAGES,
@@ -697,16 +698,8 @@ const agentLock = (environment: ToolsEnvironment, projectSelected: boolean): Too
   scopeLock(projectSelected) ??
   managedLock(environment, "disabledAgentMcpServers");
 
-/**
- * Whether T3 can keep agents from loading their own copy. Only Claude and Codex sessions apply the
- * switch, and Codex splits config keys on every dot, so it can't name a server with one.
- */
 const canTurnCopyOff = ({ settings }: ToolsEnvironment, copy: AgentMcpServer) =>
-  settings !== null &&
-  !isT3McpServer(settings, copy.name) &&
-  copy.sources.some(
-    ({ driver }) => driver === "claudeAgent" || (driver === "codex" && !copy.name.includes(".")),
-  );
+  settings !== null && canTurnAgentMcpServerOff(settings, copy);
 
 export type ToolAction =
   | "sign-in"
@@ -1427,7 +1420,7 @@ export const toolAgentsCopy = (row: ToolRow, projectSelected: boolean): Readonly
   )
     ? [
         msg(
-          "Turning it off for an environment stops Claude and Codex from loading it there. Other agents still do.",
+          "Turning it off for an environment stops Claude, Codex and Mistral Vibe from loading it there. Other agents still do.",
         ),
       ]
     : []),

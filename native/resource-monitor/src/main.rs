@@ -924,16 +924,24 @@ fn process_refresh_kind() -> ProcessRefreshKind {
 
 fn script_provider(name: &str, args: &[std::ffi::OsString]) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
-    if !matches!(
-        name.strip_suffix(".exe").unwrap_or(&name),
-        "node" | "bun" | "deno"
-    ) {
+    let runtime = name.strip_suffix(".exe").unwrap_or(&name);
+    // Vibe is the one agent that runs on Python, whose other scripts are the user's own.
+    let python = runtime
+        .strip_prefix("python")
+        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    if !python && !matches!(runtime, "node" | "bun" | "deno") {
         return None;
     }
     let args = args
         .iter()
         .map(|arg| arg.to_string_lossy().to_ascii_lowercase())
         .collect::<Vec<_>>();
+    if python {
+        return args
+            .iter()
+            .any(|arg| arg.contains("vibe-app-server"))
+            .then_some("vibe");
+    }
     [
         "codex",
         "claude",
@@ -1965,6 +1973,9 @@ mod tests {
 
         assert_eq!(script_provider("node.exe", &args), Some("claude"));
         assert_eq!(script_provider("sh", &args), None);
+        assert_eq!(script_provider("python3.14", &args), None);
+        let vibe = ["python3", "/home/me/.local/bin/vibe-app-server"].map(std::ffi::OsString::from);
+        assert_eq!(script_provider("Python", &vibe), Some("vibe"));
         assert!(matches!(electron_role(&args), Some(ElectronRole::Renderer)));
     }
 

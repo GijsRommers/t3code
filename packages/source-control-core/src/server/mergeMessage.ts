@@ -5,6 +5,7 @@ const AGENT_EMAILS = new Set([
   "codex@openai.com",
   "cursoragent@cursor.com",
   "copilot@github.com",
+  "vibe@mistral.ai",
   "noreply@github.com",
 ]);
 
@@ -12,7 +13,7 @@ const AGENT_EMAILS = new Set([
 const COPILOT_BOT_EMAIL = /^\d+\+copilot@users\.noreply\.github\.com$/;
 
 const GENERATED_BY_AGENT =
-  /^(?:🤖\s*)?generated (?:with|by)\s+(?:claude(?: code)?|codex|cursor|github copilot|copilot|opencode|grok|antigravity)[.!]?$/i;
+  /^(?:🤖\s*)?generated (?:with|by)\s+(?:claude(?: code)?|codex|cursor|github copilot|copilot|opencode|grok|antigravity|mistral vibe)[.!]?$/i;
 
 const CO_AUTHOR_PREFIX = /^co-authored-by:/i;
 

@@ -25,6 +25,7 @@ export const VibeProviderCapabilities = {
     emitsTurnCompleted: true,
     supportsInterrupt: true,
     supportsActiveSteering: true,
+    activeSteeringDuringCompaction: true,
     supportsSteeringByInterruptRestart: false,
     supportsNativeResume: true,
     supportsNativeGoals: true,

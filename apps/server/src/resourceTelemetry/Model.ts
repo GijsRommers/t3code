@@ -17,6 +17,8 @@ import * as Option from "effect/Option";
 export const MAX_DELTA_INTERVAL_MS = 30_000;
 const ELECTRON_IDENTITY_TOLERANCE_MS = 2_000;
 const SCRIPT_RUNTIME = /^(?:node|bun|deno)(?:\.exe)?$/;
+// Vibe is the one agent that runs on Python, whose other scripts are the user's own.
+const PYTHON_RUNTIME = /^python[\d.]*(?:\.exe)?$/;
 const PROVIDER_GROUPS = [
   [/codex/, "codex"],
   [/claude/, "claude"],
@@ -24,17 +26,25 @@ const PROVIDER_GROUPS = [
   [/opencode/, "opencode"],
   [/grok/, "grok"],
   [/antigravity|gemini/, "antigravity"],
+  [/^vibe$|vibe-app-server/, "vibe"],
 ] as const;
 
 function matchProviderGroup(label: string) {
   return PROVIDER_GROUPS.find(([pattern]) => pattern.test(label))?.[1];
 }
 
+/** A script provider has a runtime name, so only its command says which provider it is. */
+function matchScriptProvider(name: string, command: string) {
+  const group = matchProviderGroup(command.toLowerCase());
+  return SCRIPT_RUNTIME.test(name) || (PYTHON_RUNTIME.test(name) && group === "vibe")
+    ? group
+    : undefined;
+}
+
 export function providerProcessGroup(name: string, command: string) {
   const lowerName = name.toLowerCase();
-  // A script provider has a runtime name. For other processes the name alone determines the group.
-  const label = SCRIPT_RUNTIME.test(lowerName) ? command.toLowerCase() : lowerName;
-  return matchProviderGroup(label);
+  // For processes other than script providers the name alone determines the group.
+  return matchScriptProvider(lowerName, command) ?? matchProviderGroup(lowerName);
 }
 
 export function macAgentUsage(
@@ -461,9 +471,7 @@ function aggregate(
 
 // Older monitors include arguments in command. Expose only names and fixed provider labels.
 function processCommandLabel(name: string, command: string): string {
-  return SCRIPT_RUNTIME.test(name.toLowerCase())
-    ? (matchProviderGroup(command.toLowerCase()) ?? name)
-    : name;
+  return matchScriptProvider(name.toLowerCase(), command) ?? name;
 }
 
 const FIXED_COMMAND_LABELS: ReadonlySet<string> = new Set(

@@ -11,7 +11,7 @@ To use a local model, enable **Use a local model** and enter the OpenAI-compatib
 
 Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` followed by an objective to start a goal on versions that support it. Use `/goal pause`, `/goal resume`, or `/goal clear` to manage it.
 
-When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. Forks use a [portable handoff](./portable-handoffs.md).
+When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
 ## Usage and voice
 

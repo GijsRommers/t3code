@@ -193,6 +193,8 @@ const readVibeAllowanceFingerprint = Effect.fn("VibeStatus.readAllowanceFingerpr
 });
 
 interface VibeProbeResult {
+  /** Absent when Vibe gave no answer, which says nothing about whether Auto still works. */
+  readonly smartApprove?: boolean | undefined;
   readonly version: string | null;
   readonly models: ReadonlyArray<ServerProviderModel>;
   readonly installed: boolean;
@@ -275,6 +277,7 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
           version = serverInfo.version;
           let config = yield* client.configRead();
           let account: VibeAccountStatus | undefined;
+          let smartApprove: boolean | undefined;
           // `account/read` only answers for a session; an ephemeral one is deleted right after.
           yield* client
             .sessionStart({
@@ -298,6 +301,22 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
                   // Vibe fetches its model catalog for a session; before that it lists only its built-in model.
                   yield* client.sessionReadyWait(state.session.id).pipe(Effect.ignore);
                   config = yield* client.configRead();
+                  // Vibe rejects this method when it names a session.
+                  const policies = yield* client.request("agents/list", {}).pipe(
+                    Effect.flatMap(
+                      Schema.decodeUnknownEffect(
+                        Schema.Struct({
+                          approvalPolicies: Schema.Array(Schema.Struct({ name: Schema.String })),
+                        }),
+                      ),
+                    ),
+                    Effect.timeoutOption("2 seconds"),
+                    Effect.orElseSucceed(Option.none),
+                  );
+                  if (Option.isSome(policies))
+                    smartApprove = policies.value.approvalPolicies.some(
+                      (policy) => policy.name === "smart-approve",
+                    );
                 }).pipe(
                   Effect.ensuring(
                     client
@@ -324,6 +343,7 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
             );
           return {
             version,
+            smartApprove,
             models: vibeModelsFromConfig(config, fallbackModels),
             installed: true,
             account,
@@ -359,6 +379,7 @@ export const checkVibeProviderStatus = Effect.fn("VibeStatus.checkVibeProviderSt
   environment: NodeJS.ProcessEnv,
   probeCwd: string,
   accountCache?: Ref.Ref<VibeAccountStatus | undefined>,
+  smartApproveCache?: Ref.Ref<boolean>,
 ): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   if (!settings.enabled) {
@@ -373,13 +394,22 @@ export const checkVibeProviderStatus = Effect.fn("VibeStatus.checkVibeProviderSt
       ? cached
       : keepVibeAllowance(cached, probe.account),
   );
+  // One slow answer must not take Auto away from threads that use it.
+  const smartApprove = smartApproveCache
+    ? yield* Ref.updateAndGet(smartApproveCache, (last) => probe.smartApprove ?? last)
+    : probe.smartApprove;
   const models = providerModelsFromSettings(
     probe.models,
     settings.customModels,
     EMPTY_CAPABILITIES,
   );
   return buildServerProvider({
-    presentation: VIBE_PRESENTATION,
+    presentation: smartApprove
+      ? {
+          ...VIBE_PRESENTATION,
+          supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        }
+      : VIBE_PRESENTATION,
     enabled: true,
     checkedAt,
     models,

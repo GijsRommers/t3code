@@ -1,3 +1,4 @@
+import { makeVibeAuth } from "./auth.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1142,6 +1143,47 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "session/delete",
         ]);
       }),
+  );
+
+  it.effect("uses Vibe device login and refreshes credentials only after completion", () =>
+    Effect.gen(function* () {
+      const { withSpawner, seenRequests } = yield* fakeVibeProcess((method) => {
+        if (method === "setup/status") return { result: { oidcEnabled: true } };
+        if (method === "setup/oidc-start") return { result: { attemptId: "attempt" } };
+        if (method === "setup/oidc-poll") return { result: { status: "completed" } };
+        if (method === "setup/logout") return { result: { signedOut: true } };
+        return undefined;
+      });
+      let changes = 0;
+      const options = {
+        instanceId: ProviderInstanceId.make("vibe"),
+        settings: decodeSettings({}),
+        environment: {},
+        cwd: process.cwd(),
+        onChanged: Effect.sync(() => {
+          changes++;
+        }),
+      };
+      expect(
+        yield* makeVibeAuth({ ...options, environment: { MISTRAL_API_KEY: "test" } }).pipe(
+          withSpawner,
+        ),
+      ).toBeUndefined();
+      const auth = yield* makeVibeAuth(options).pipe(withSpawner);
+      if (!auth) throw new Error("Missing Vibe sign-in");
+      yield* auth.start("owner");
+      const result = yield* auth.subscribe("owner").pipe(
+        Stream.filter((s) => s.phase === "succeeded" || s.phase === "failed"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(result).phase).toBe("succeeded");
+      expect(seenRequests.find((r) => r.method === "setup/oidc-poll")?.params).toEqual({
+        attemptId: "attempt",
+      });
+      expect(changes).toBe(1);
+      yield* auth.logout(Effect.void);
+      expect(changes).toBe(2);
+    }),
   );
 
   it.effect("refreshes the allowance on the attached session and keeps the last good sample", () =>

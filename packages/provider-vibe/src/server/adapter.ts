@@ -235,6 +235,7 @@ interface VibeConnection {
   readonly canInspectStoredSession: boolean;
   pristine?: boolean;
   planning?: boolean;
+  runtimeMode?: ProviderAdapter.ProviderAdapterRuntimePolicy["runtimeMode"] | undefined;
   readonly client: VibeClient;
   readonly scope: Scope.Closeable;
   closing: boolean;
@@ -2864,6 +2865,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }
       }
       attached.planning = planning;
+      attached.runtimeMode = ensureInput.runtimePolicy.runtimeMode;
       attached.attachedSessionId = nativeThreadId;
       attached.fileToolCwd = fileToolCwd;
       attached.unreconciledSessionId = undefined;
@@ -3150,6 +3152,27 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const nativeSessionId = connection.attachedSessionId;
       if (nativeSessionId === undefined) {
         return yield* adapterError("No Mistral Vibe session owns this thread.");
+      }
+      const requestedMode = turnInput.runtimePolicy.runtimeMode;
+      if (!planning && connection.runtimeMode !== requestedMode) {
+        const agent = vibeAgentForRuntimeMode(requestedMode);
+        const approvalPolicy = agent.autoApprove ? "auto-approve" : agent.agent;
+        // A lost response leaves the active policy unknown. Even a switch back must be confirmed.
+        connection.runtimeMode = undefined;
+        const response = yield* connection.client
+          .request("session/approvalPolicy/update", {
+            sessionId: nativeSessionId,
+            approvalPolicy,
+          })
+          .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+        const runtime = asRecord(asRecord(response)?.["runtime"]);
+        if (
+          asRecord(runtime?.["activeApprovalPolicy"])?.["name"] !== approvalPolicy ||
+          runtime?.["bypassToolPermissions"] !== agent.autoApprove
+        ) {
+          return yield* adapterError("Vibe did not confirm the requested permission mode.");
+        }
+        connection.runtimeMode = requestedMode;
       }
       const message = yield* prepareTurnMessage(
         turnInput.resume ? ProviderAdapter.RESUME_PROMPT : turnInput.message.text,

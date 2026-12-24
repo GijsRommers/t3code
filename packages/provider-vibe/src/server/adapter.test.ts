@@ -2631,6 +2631,40 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
+  it.effect("blocks the prompt until Vibe confirms a change in permissions", () =>
+    Effect.gen(function* () {
+      let confirmed = false;
+      const vibe = yield* openFakeVibe((method) =>
+        method === "session/approvalPolicy/update"
+          ? {
+              result: {
+                runtime: {
+                  activeApprovalPolicy: { name: "ask" },
+                  bypassToolPermissions: !confirmed,
+                },
+              },
+            }
+          : undefined,
+      );
+      const next = {
+        ...vibe.turnInput(1),
+        runtimePolicy: { ...vibe.runtimePolicy, runtimeMode: "approval-required" as const },
+      };
+      expect((yield* Effect.flip(vibe.runtime.startTurn(next)))._tag).toBe(
+        "ProviderAdapterProtocolError",
+      );
+      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
+      confirmed = true;
+      yield* vibe.runtime.startTurn(next);
+      expect(yield* vibe.takeRequest("session/approvalPolicy/update")).toMatchObject({
+        approvalPolicy: "ask",
+      });
+      expect(
+        vibe.seenRequests.filter(({ method }) => method === "session/approvalPolicy/update"),
+      ).toHaveLength(2);
+    }),
+  );
+
   it.effect("restricts Plan mode and restores normal tools when implementing", () =>
     Effect.gen(function* () {
       let planning = false;

@@ -1065,7 +1065,10 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
                 };
           }
           if (method === "agents/list")
-            return { result: { approvalPolicies: raceLive ? [] : [{ name: "smart-approve" }] } };
+            // Vibe 3.2.9 answers this for the host only, never for a session.
+            return params["sessionId"] === undefined
+              ? { result: { approvalPolicies: raceLive ? [] : [{ name: "smart-approve" }] } }
+              : { error: { code: "method_not_found", message: "Method not found: agents/list" } };
           if (method === "session/start") probeSessions.push(params["kind"]);
           if (method === "session/delete") probeSessions.push(params["sessionId"]);
           if (method === "account/read") {

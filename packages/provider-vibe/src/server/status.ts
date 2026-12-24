@@ -300,19 +300,18 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
                   // Vibe fetches its model catalog for a session; before that it lists only its built-in model.
                   yield* client.sessionReadyWait(state.session.id).pipe(Effect.ignore);
                   config = yield* client.configRead();
-                  const policies = yield* client
-                    .request("agents/list", { sessionId: state.session.id })
-                    .pipe(
-                      Effect.flatMap(
-                        Schema.decodeUnknownEffect(
-                          Schema.Struct({
-                            approvalPolicies: Schema.Array(Schema.Struct({ name: Schema.String })),
-                          }),
-                        ),
+                  // Vibe rejects this method when it names a session.
+                  const policies = yield* client.request("agents/list", {}).pipe(
+                    Effect.flatMap(
+                      Schema.decodeUnknownEffect(
+                        Schema.Struct({
+                          approvalPolicies: Schema.Array(Schema.Struct({ name: Schema.String })),
+                        }),
                       ),
-                      Effect.timeoutOption("2 seconds"),
-                      Effect.orElseSucceed(Option.none),
-                    );
+                    ),
+                    Effect.timeoutOption("2 seconds"),
+                    Effect.orElseSucceed(Option.none),
+                  );
                   smartApprove =
                     Option.isSome(policies) &&
                     policies.value.approvalPolicies.some(

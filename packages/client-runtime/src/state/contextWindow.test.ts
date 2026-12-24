@@ -16,6 +16,7 @@ import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 const claude = ProviderInstanceId.make("claudeAgent");
 const claudeWork = ProviderInstanceId.make("claude_work");
 const claudeOtherHome = ProviderInstanceId.make("claude_other_home");
+const vibe = ProviderInstanceId.make("vibe");
 const codex = ProviderInstanceId.make("codex");
 const lastTurnAt = "2026-10-30T14:23:02.000Z";
 const returnedAt = "2026-10-30T23:03:21.000Z";
@@ -50,6 +51,7 @@ function sendInput(
     { instanceId: claude, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeWork, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeOtherHome, driver: "claudeAgent", groupKey: "claude:~/.claude-other" },
+    { instanceId: vibe, driver: "vibe", groupKey: "vibe:~/.vibe" },
     { instanceId: codex, driver: "codex", groupKey: "codex:~/.codex" },
   ].map(({ instanceId, driver, groupKey }) => ({
     instanceId,
@@ -61,7 +63,11 @@ function sendInput(
     id: ProviderThreadId.make(id),
     driver: providers.find((provider) => provider.instanceId === source)!.driver,
     providerInstanceId: source,
-    contextUsage: null,
+    contextUsage:
+      source === vibe &&
+      (id === "provider-thread-earlier") === (overrides.onlyEarlierConversationUsage === true)
+        ? { usedTokens: overrides.usedTokens ?? 293_611 }
+        : null,
     updatedAt: DateTime.makeUnsafe(lastTurnAt),
   });
   const visibleTurnItems =
@@ -89,23 +95,26 @@ function sendInput(
       providerThread("provider-thread-earlier"),
       providerThread("provider-thread-current"),
     ],
-    providerTurns: [
-      {
-        providerThreadId: ProviderThreadId.make(
-          overrides.onlyEarlierConversationUsage === true
-            ? "provider-thread-earlier"
-            : "provider-thread-current",
-        ),
-        runAttemptId: "attempt-1",
-        tokenUsage: {
-          usedTokens: overrides.usedTokens ?? 293_611,
-          updatedAt: lastTurnAt,
-          ...(overrides.promptCacheTtlMs === undefined
-            ? {}
-            : { promptCacheTtlMs: overrides.promptCacheTtlMs }),
-        },
-      },
-    ],
+    providerTurns:
+      source === vibe
+        ? []
+        : [
+            {
+              providerThreadId: ProviderThreadId.make(
+                overrides.onlyEarlierConversationUsage === true
+                  ? "provider-thread-earlier"
+                  : "provider-thread-current",
+              ),
+              runAttemptId: "attempt-1",
+              tokenUsage: {
+                usedTokens: overrides.usedTokens ?? 293_611,
+                updatedAt: lastTurnAt,
+                ...(overrides.promptCacheTtlMs === undefined
+                  ? {}
+                  : { promptCacheTtlMs: overrides.promptCacheTtlMs }),
+              },
+            },
+          ],
     runs: [
       {
         id: RunId.make("run-1"),
@@ -185,6 +194,21 @@ describe("compactBeforeSendTokens", () => {
     { name: "within the fallback TTL", now: "2026-10-30T15:23:02.000Z", expected: false },
     { name: "under 200K", usedTokens: 150_000, expected: false },
     { name: "with idle compaction off", settings: { idleCompaction: "off" }, expected: false },
+    { name: "a stale Vibe thread over 200K", source: vibe, selected: vibe, expected: true },
+    {
+      name: "Vibe usage belongs to an earlier conversation",
+      source: vibe,
+      selected: vibe,
+      onlyEarlierConversationUsage: true,
+      expected: false,
+    },
+    {
+      name: "Vibe manual compaction",
+      source: vibe,
+      selected: vibe,
+      text: "/compact",
+      expected: false,
+    },
     { name: "on a Codex thread", source: codex, selected: codex, expected: false },
     {
       name: "after Claude's resume dialog was answered Don't ask again",

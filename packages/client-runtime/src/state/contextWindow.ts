@@ -17,8 +17,8 @@ import * as DateTime from "effect/DateTime";
 import { resolvePendingHandoff } from "../handoff.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
-// Fallback TTL: Claude's 1h cache plus slack.
-const CLAUDE_RESUME_COMPACTION_FALLBACK_MS = 70 * 60_000;
+// Use Claude’s 1h cache plus slack as the idle interval when no TTL is reported.
+const RESUME_COMPACTION_FALLBACK_MS = 70 * 60_000;
 
 // A typed `/compact`, with or without instructions, is already the compaction. Queueing a
 // bare one ahead of it would run an uninstructed compaction first and charge for two.
@@ -283,7 +283,7 @@ export function resumeCompactionAvailableAtMs(input: {
   readonly promptCacheTtlMs?: number | undefined;
 }): number | null {
   if (
-    input.provider !== "claudeAgent" ||
+    (input.provider !== "claudeAgent" && input.provider !== "vibe") ||
     (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
   ) {
     return null;
@@ -291,7 +291,7 @@ export function resumeCompactionAvailableAtMs(input: {
 
   const updatedAt = Date.parse(input.updatedAt ?? "");
   if (!Number.isFinite(updatedAt)) return null;
-  return updatedAt + (input.promptCacheTtlMs ?? CLAUDE_RESUME_COMPACTION_FALLBACK_MS);
+  return updatedAt + (input.promptCacheTtlMs ?? RESUME_COMPACTION_FALLBACK_MS);
 }
 
 export function shouldOfferResumeCompaction(input: {

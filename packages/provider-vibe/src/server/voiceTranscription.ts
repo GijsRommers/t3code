@@ -30,14 +30,41 @@ const allowanceMessage =
   "Vibe dictation is unavailable because the usage limit was reached. Check Vibe usage or switch dictation providers in Settings → Voice.";
 const throttleMessage = "Vibe dictation is rate limited. Try again shortly.";
 
+const allowanceText =
+  /\b(?:(?:usage|quota|billing|spending|budget)[\s_-]*(?:limit|exceeded|exhausted|reached|denied|error|failed)|payment required|payment failed|insufficient[\s_-]*(?:credits?|balance|funds|quota)|exceeded (?:your |the )?(?:monthly )?quota|(?:quota|credits?|allowance|balance|budget)[\s\S]*?(?:exceeded|exhausted|depleted|insufficient|reached)|model_billing_denied|completion_billing_denied|billing)/i;
+const throttleText = /\b(?:rate[\s_-]*limit(?:ed|ing|s)?|too many requests|throttl(?:ed|ing))\b/i;
+const allowanceCodes = new Set([
+  "402",
+  "2300",
+  "2302",
+  "2303",
+  "2304",
+  "2306",
+  "2308",
+  "2309",
+  "2310",
+  "2311",
+  "2312",
+  "2313",
+  "2314",
+]);
+const throttleCodes = new Set(["429", "1300"]);
+
 function dictationLimit(message: string) {
-  if (
-    /\b402\b|payment required|usage[ _-]limit|quota[ _-]exceeded|exceeded (?:your |the )?(?:monthly )?quota|insufficient (?:credits|balance)|budget exceeded/i.test(
+  if (allowanceText.test(message)) return allowanceMessage;
+  const httpStatus =
+    /\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+(?:error|status|response))?|status(?:\s+code)?)\s*[:=]?\s*(402|429)\b/i.exec(
       message,
-    )
-  )
-    return allowanceMessage;
-  if (/\b429\b|rate[ _-]limit|too many requests/i.test(message)) return throttleMessage;
+    )?.[1];
+  if (httpStatus === "402") return allowanceMessage;
+  if (httpStatus === "429" || throttleText.test(message)) return throttleMessage;
+  return undefined;
+}
+
+function dictationLimitFromCode(code: string) {
+  const normalized = code.trim().toLowerCase();
+  if (allowanceCodes.has(normalized) || allowanceText.test(normalized)) return allowanceMessage;
+  if (throttleCodes.has(normalized) || throttleText.test(normalized)) return throttleMessage;
   return undefined;
 }
 
@@ -46,7 +73,7 @@ const mapVoiceError = (cause: unknown) => {
   if (isRequestError(cause)) {
     const message = asRecord(cause.cause)?.["message"];
     const limit =
-      dictationLimit(cause.code) ??
+      dictationLimitFromCode(cause.code) ??
       (typeof message === "string" ? dictationLimit(message) : undefined);
     if (limit) return voiceError(limit, cause);
   }

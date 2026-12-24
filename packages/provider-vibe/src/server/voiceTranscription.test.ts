@@ -290,3 +290,75 @@ it.effect("checks an ambiguous dictation disconnect against the active Vibe allo
     expect(running.seenRequests.filter(({ method }) => method === "account/read")).toHaveLength(1);
   }),
 );
+
+it.effect("classifies dictation limits only from RPC codes and HTTP statuses", () =>
+  Effect.gen(function* () {
+    const startError = (error: { code: string; message: string }) =>
+      fakeVibeProcess((method) =>
+        method === "voice/transcribeStart"
+          ? { error }
+          : method === "voice/transcribeCancel"
+            ? cancelReply
+            : undefined,
+      ).pipe(
+        Effect.flatMap((running) =>
+          Effect.flip(running.service.start({ cwd: "/tmp", language: "auto" })).pipe(
+            Effect.map((failure) => failure.detail),
+            Effect.scoped,
+          ),
+        ),
+      );
+    const responseError = (error: string) =>
+      fakeVibeProcess((method) =>
+        method === "voice/transcribeStart"
+          ? { result: { ok: false, error } }
+          : method === "voice/transcribeCancel"
+            ? cancelReply
+            : undefined,
+      ).pipe(
+        Effect.flatMap((running) =>
+          Effect.flip(running.service.start({ cwd: "/tmp", language: "auto" })).pipe(
+            Effect.map((failure) => failure.detail),
+            Effect.scoped,
+          ),
+        ),
+      );
+
+    expect(yield* startError({ code: "402", message: "Audio device busy" })).toContain(
+      "usage limit",
+    );
+    expect(yield* startError({ code: "quota_exceeded", message: "No microphone" })).toContain(
+      "usage limit",
+    );
+    expect(yield* startError({ code: "billing_error", message: "No microphone" })).toContain(
+      "usage limit",
+    );
+    expect(yield* startError({ code: "429", message: "Audio device busy" })).toContain(
+      "rate limited",
+    );
+    expect(yield* startError({ code: "rate_limit", message: "No microphone" })).toContain(
+      "rate limited",
+    );
+    expect(yield* startError({ code: "backend_error", message: "HTTP 402 from model" })).toContain(
+      "usage limit",
+    );
+    expect(yield* startError({ code: "backend_error", message: "HTTP 429 from model" })).toContain(
+      "rate limited",
+    );
+    expect(yield* startError({ code: "backend_error", message: "insufficient_quota" })).toContain(
+      "usage limit",
+    );
+    expect(yield* startError({ code: "backend_error", message: "billing blocked" })).toContain(
+      "usage limit",
+    );
+
+    expect(yield* startError({ code: "backend_error", message: "Audio device 429 is busy" })).toBe(
+      "Vibe dictation failed. Check the Vibe app server and try again.",
+    );
+    expect(yield* startError({ code: "backend_error", message: "device error 402" })).toBe(
+      "Vibe dictation failed. Check the Vibe app server and try again.",
+    );
+    expect(yield* responseError("Audio device 429 is busy")).toBe("Audio device 429 is busy");
+    expect(yield* responseError("device error 402")).toBe("device error 402");
+  }),
+);

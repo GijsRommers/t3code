@@ -1273,6 +1273,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       });
     });
 
+    const hasBackgroundWork = () =>
+      chain !== undefined || hasLiveChild() || !backgroundProcesses.isEmpty();
+
     const updateThread = Effect.fnUntraced(function* (
       status: "active" | "idle",
       expectedTurnId: string | undefined,
@@ -4779,10 +4782,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       stopSubagent,
       awaitBackgroundTasks,
       applyRuntimeMode,
-      hasPendingBackgroundWork: Effect.sync(
+      hasPendingBackgroundWork: Effect.sync(() => !connection.closing && hasBackgroundWork()),
+      // Vibe reuses a model connection for 30 seconds after its last answer, even a dead one, and
+      // then waits up to 12 minutes for the next answer.
+      releaseOnNetworkChange: Effect.sync(
         () =>
-          !connection.closing &&
-          (chain !== undefined || hasLiveChild() || !backgroundProcesses.isEmpty()),
+          !state.activeTurn &&
+          !state.startingRun &&
+          !state.adoptingThread &&
+          state.callbackByRequest.size === 0 &&
+          !hasBackgroundWork(),
       ),
       backgroundTasksEndWithProcess: true,
       respondToRuntimeRequest,

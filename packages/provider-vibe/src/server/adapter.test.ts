@@ -792,6 +792,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         }
       } else yield* vibe.notify("turn/completed", { turn: nativeTurn("native", "completed") });
       yield* vibe.takeRequest("goal/get");
+      // Between two turns of a goal no turn runs, but a network change must not end the session.
+      expect(yield* vibe.runtime.releaseOnNetworkChange!).toBe(false);
       if (scenario === "stop predecessor") {
         nativeId = "second";
         yield* vibe.send(hook(105));
@@ -2707,7 +2709,11 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         status: "cancelled",
       });
       expect(vibe.seenRequests.filter((r) => r.method === "turn/interrupt")).toHaveLength(1);
+      yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+      yield* vibe.takeEvent("turn.terminal");
+      // Subagent two still runs, so neither idle time nor a network change may end the session.
       expect(yield* vibe.runtime.hasPendingBackgroundWork!).toBe(true);
+      expect(yield* vibe.runtime.releaseOnNetworkChange!).toBe(false);
     }),
   );
 
@@ -2799,6 +2805,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         );
       const turn = Effect.fnUntraced(function* (ordinal: number) {
         yield* runtime.startTurn(vibe.turnInput(ordinal));
+        expect(yield* runtime.releaseOnNetworkChange!).toBe(false);
         yield* vibe.notify("turn/completed", { turn: { id: `turn-${ordinal}` } });
         return (yield* vibe.takeEvent("turn.terminal")).providerTurnId;
       });
@@ -2818,6 +2825,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       ]);
       yield* turn(1);
       expect(yield* runtime.hasPendingBackgroundWork!).toBe(true);
+      expect(yield* runtime.releaseOnNetworkChange!).toBe(false);
       yield* report(["server", "completed", 0], ["tests", "running"]);
       yield* report(["server", "completed", 0], ["tests", "completed", 1]);
       const wake = yield* Queue.take(offers);
@@ -2829,6 +2837,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       expect(yield* isCurrent).toBe(true);
       const providerTurnId = yield* turn(2);
       expect(yield* isCurrent).toBe(false);
+      expect(yield* runtime.releaseOnNetworkChange!).toBe(true);
 
       yield* report(["build", "running"]);
       yield* listed(1);

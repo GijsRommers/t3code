@@ -2257,9 +2257,13 @@ export const make = Effect.gen(function* () {
   ) {
     const candidates: Array<RawCandidate> = [];
     let truncated = false;
-    for (const { homePath, providerInstanceId, vibe: installation } of homes) {
+    const collectHome = Effect.fnUntraced(function* ({
+      homePath,
+      providerInstanceId,
+      vibe: installation,
+    }: SourceHome) {
       // Vibe creates its home when it starts, so don't start it where it was never used.
-      if (installation === undefined || Option.isNone(yield* statOption(homePath))) continue;
+      if (installation === undefined || Option.isNone(yield* statOption(homePath))) return;
       const listed = yield* connectVibe(installation).pipe(
         Effect.flatMap((client) =>
           VibeSessions.listVibeSessions(client, MAX_TRANSCRIPTS_PER_SOURCE),
@@ -2299,7 +2303,9 @@ export const make = Effect.gen(function* () {
           })),
         });
       }
-    }
+    });
+    // Together, so homes whose Vibe hangs cost the scan one deadline rather than one each.
+    yield* Effect.forEach(homes, collectHome, { concurrency: 4, discard: true });
     return { candidates, truncated, metadataTruncated: false };
   });
 

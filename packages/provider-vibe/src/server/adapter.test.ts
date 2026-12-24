@@ -423,6 +423,100 @@ const goalHandshake = {
 };
 
 describeVibe("Vibe adapter against an in-memory app-server", (it) => {
+  it.effect(
+    "tracks session context across resume, model changes and compaction independently of billing",
+    () =>
+      Effect.gen(function* () {
+        const { providerThread } = yield* openFakeVibe();
+        let window = 128000;
+        const vibe = yield* openFakeVibe((method) => {
+          if (method === "session/resume")
+            return sessionReply({
+              eventId: 10,
+              session: {
+                id: "native-session",
+                model: "first",
+                tokenUsage: { inputTokens: 999999 },
+                contextUsage: { inputTokens: 100, cachedInputTokens: 80, outputTokens: 20 },
+              },
+            });
+          if (method === "session/context/read")
+            return { result: { breakdown: { contextWindow: window } } };
+          return undefined;
+        }, providerThread);
+        const resumed = yield* vibe.runtime.resumeThread({ providerThread });
+        expect(resumed.contextUsage).toEqual({
+          usedTokens: 120,
+          inputTokens: 100,
+          outputTokens: 20,
+          maxTokens: 128000,
+        });
+        yield* vibe.takeEvent("provider_thread.updated");
+        const patch = (eventId: number, path: string, value: unknown) =>
+          vibe.notify("session/updated", { eventId, patch: [{ op: "replace", path, value }] });
+        yield* patch(9, "/contextUsage/inputTokens", 999);
+        yield* patch(11, "/tokenUsage/inputTokens", 1000000);
+        yield* patch(12, "/contextUsage/outputTokens", 25);
+        const next = () =>
+          vibe
+            .takeEvent("provider_thread.updated")
+            .pipe(Effect.map((e) => e.providerThread.contextUsage));
+        expect(yield* next()).toMatchObject({ usedTokens: 125, maxTokens: 128000 });
+        window = 64000;
+        yield* patch(13, "/model", "second");
+        expect((yield* next())?.maxTokens).toBeUndefined();
+        expect(yield* next()).toMatchObject({ usedTokens: 125, maxTokens: 64000 });
+        yield* vibe.notify("session/compacted", {
+          oldSessionId: "native-session",
+          sessionId: "new",
+          state: { session: { id: "new", contextUsage: null } },
+        });
+        expect(yield* next()).toBeNull();
+        window = 0;
+        yield* vibe.notify("session/updated", {
+          sessionId: "new",
+          patch: [
+            { op: "replace", path: "/contextUsage", value: { inputTokens: 8, outputTokens: 2 } },
+          ],
+        });
+        expect(yield* next()).toEqual({ usedTokens: 10, inputTokens: 8, outputTokens: 2 });
+      }),
+  );
+  it.effect("retries a failed context window lookup on a later reading without polling", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const vibe = yield* openFakeVibe((method) => {
+        if (method === "session/start")
+          return sessionReply({
+            session: { id: "native-session", contextUsage: { inputTokens: 10 } },
+          });
+        if (method === "session/context/read")
+          return ++reads === 1
+            ? { error: { code: "busy", message: "busy" } }
+            : { result: { breakdown: { contextWindow: 64000 } } };
+        return undefined;
+      });
+      expect(vibe.providerThread.contextUsage?.maxTokens).toBeUndefined();
+      const update = (value: number) =>
+        vibe.notify("session/updated", {
+          patch: [{ op: "replace", path: "/contextUsage/inputTokens", value }],
+        });
+      yield* update(12);
+      yield* vibe.takeEvent(
+        "provider_thread.updated",
+        (e) => e.providerThread.contextUsage?.usedTokens === 12,
+      );
+      expect(reads).toBe(1);
+      yield* TestClock.adjust("30 seconds");
+      yield* update(15);
+      const event = yield* vibe.takeEvent(
+        "provider_thread.updated",
+        (e) => e.providerThread.contextUsage?.maxTokens === 64000,
+      );
+      expect(event.providerThread.contextUsage?.usedTokens).toBe(15);
+      expect(reads).toBe(2);
+    }),
+  );
   it.effect.each(["inspect", "hooks", "interrupt", "confirm"] as const)(
     "preserves the native session when cold goal recovery times out during %s",
     (stage) =>

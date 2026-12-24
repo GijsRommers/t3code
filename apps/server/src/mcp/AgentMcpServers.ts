@@ -17,7 +17,7 @@ import {
   CodexSettings,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
-import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath, expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -342,7 +342,11 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     codexFiles.push(path.join(layout.sharedHomePath, "config.toml"));
   }
   const vibeFiles = enabledInstances(providerInstances, "vibe").map((instance) =>
-    path.join(variable(instance, "VIBE_HOME") || path.join(home, ".vibe"), "config.toml"),
+    // T3 passes VIBE_HOME through as written, and Vibe expands `~/` itself.
+    path.join(
+      expandHomePath(variable(instance, "VIBE_HOME"), home) || path.join(home, ".vibe"),
+      "config.toml",
+    ),
   );
   const unique = (files: Array<string>) => [...new Set(files)];
   return [

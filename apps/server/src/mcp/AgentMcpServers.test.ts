@@ -454,3 +454,28 @@ it("imports Vibe argv and static auth without copying written credentials", () =
   ]);
   expect(JSON.stringify(servers)).not.toContain("private");
 });
+
+it.effect("reads the config of an enabled Vibe instance from its own ~/ home", () =>
+  Effect.gen(function* () {
+    const names = yield* serverNamesWith(
+      () => ({
+        providerInstances: {
+          [ProviderInstanceId.make("vibe")]: {
+            driver: ProviderDriverKind.make("vibe"),
+            enabled: true,
+            environment: [{ name: "VIBE_HOME", value: "~/custom-vibe", sensitive: false }],
+          },
+          [ProviderInstanceId.make("codex")]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          },
+        },
+      }),
+      {
+        "custom-vibe/config.toml":
+          '[[mcp_servers]]\nname = "custom-home"\ntransport = "stdio"\ncommand = "echo"\n',
+      },
+    );
+    assert.deepStrictEqual(names, ["custom-home"]);
+  }),
+);

@@ -33,7 +33,7 @@ When a server that uses OAuth needs you to sign in, open **Settings → Tools**,
 
 If you sign in to a server from Vibe's own config while Vibe is working, the server connects when the turn ends. Finish one such sign-in before you start another. Vibe receives them all on the same port unless you give a server its own `redirect_port`, and a sign-in you abandon keeps that port for up to 10 minutes.
 
-On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from these servers appear below their tool calls. T3 Code asks before each tool an app runs, because Vibe doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
+On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from these servers appear below their tool calls. The T3 Code app asks before each tool an MCP app runs, because Vibe itself never asks and doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
 
 ## Usage and voice
 

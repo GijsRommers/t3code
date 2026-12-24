@@ -2859,6 +2859,28 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       yield* listed(0);
       yield* runtime.applyThreadTitle!({ providerThread, title: "Settled" });
       expect(yield* Queue.size(offers)).toBe(0);
+
+      // The turn reads an end that another model call follows. One after its last reply needs a wake.
+      for (const [ordinal, readByTurn] of [
+        [3, true],
+        [4, false],
+      ] as const) {
+        const taskId = `late-${ordinal}`;
+        yield* report([taskId, "running"]);
+        yield* listed(1);
+        yield* runtime.awaitBackgroundTasks!({ providerThread, taskIds: [taskId], awaited: true });
+        yield* runtime.startTurn(vibe.turnInput(ordinal));
+        yield* report([taskId, "completed", 0]);
+        yield* listed(0);
+        if (readByTurn)
+          yield* vibe.notify("history/entryAdded", {
+            entry: assistantMessage(`reply-${ordinal}`, `turn-${ordinal}`, "Done", "in_progress"),
+          });
+        yield* vibe.notify("turn/completed", { turn: { id: `turn-${ordinal}` } });
+        yield* vibe.takeEvent("turn.terminal");
+        yield* runtime.applyThreadTitle!({ providerThread, title: `Turn ${ordinal}` });
+        expect(yield* Queue.size(offers)).toBe(readByTurn ? 0 : 1);
+      }
     }),
   );
 
@@ -2904,6 +2926,13 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
             approvalPolicy: "auto-approve",
           });
           expect(ended.pollUnsafe()).toBeUndefined();
+          // The next turn reopens the session, which applies the mode or explains the refusal.
+          yield* vibe.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+          yield* vibe.takeEvent("turn.terminal");
+          yield* vibe.runtime.startTurn(vibe.turnInput(2));
+          expect(yield* vibe.takeRequest("session/resume")).toMatchObject({
+            agentConfig: { autoApprove: true },
+          });
         } else expect((yield* Fiber.join(ended))._tag).toBe("Failure");
       }),
   );

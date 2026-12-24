@@ -108,6 +108,7 @@ import { VibeHandoffForkCapabilities, VibeProviderCapabilities } from "./capabil
 import {
   makeVibeBackgroundProcesses,
   VIBE_BACKGROUND_WAIT_INSTRUCTIONS,
+  vibeCallsModelAgain,
   vibeProcessWakeDetail,
 } from "./backgroundProcesses.ts";
 import { makeVibeChildThreads } from "./childThreads.ts";
@@ -257,7 +258,7 @@ interface VibeConnection {
   attachedSessionId: string | undefined;
   unreconciledSessionId: string | undefined;
   fileToolCwd: string | undefined;
-  /** The user's tools this process started with; undefined once it needs a restart to use them. */
+  /** The user's tools this process started with; undefined once the next turn has to reopen it. */
   toolsFingerprint: string | undefined;
 }
 
@@ -550,11 +551,17 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const spawns = new Map<string, Spawn>();
     // Vibe hands the result of finished background work to the next turn, whoever starts it.
     let wakeGeneration = 0;
+    // Work that ended during a turn, until the model is called again and reads it.
+    let unreadWakes: Array<readonly [detail: string, OrchestrationV2Notification]> = [];
     const offerWake = Effect.fnUntraced(function* (
       detail: string,
       notification: OrchestrationV2Notification,
     ) {
-      if (state.activeTurn || state.startingRun || chain || !state.thread) return;
+      if (!state.thread) return;
+      if (state.activeTurn || state.startingRun || chain) {
+        unreadWakes.push([detail, notification]);
+        return;
+      }
       const generation = wakeGeneration;
       yield* continuationRequests.offer({
         threadId: input.threadId,
@@ -569,6 +576,19 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         notification,
       });
     });
+
+    const markWakesRead = (entry: Record<string, unknown>) => {
+      if (vibeCallsModelAgain(entry)) unreadWakes = [];
+    };
+    /** Vibe leaves what ended after the turn's last reply for a next turn, which T3 has to start. */
+    const offerUnreadWakes = (turnStatus: string) =>
+      Effect.suspend(() => {
+        const wakes = unreadWakes;
+        unreadWakes = [];
+        return turnStatus === "interrupted"
+          ? Effect.void
+          : Effect.forEach(wakes, (wake) => offerWake(...wake), { discard: true });
+      });
 
     const backgroundProcesses = makeVibeBackgroundProcesses();
     const publishProcesses = Effect.fnUntraced(function* () {
@@ -591,7 +611,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const { changed, ended } = backgroundProcesses.update(...reported);
       if (changed) yield* publishProcesses();
       const notification = backgroundWorkNotification(ended);
-      // A process that ends during a turn is read by that turn, which offerWake leaves alone.
       if (notification) yield* offerWake(vibeProcessWakeDetail(ended), notification);
     });
 
@@ -1340,6 +1359,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         status,
         failure: null,
       });
+      yield* offerUnreadWakes(status);
     });
 
     const pauseOwned = Effect.fnUntraced(function* (owner: GoalChain) {
@@ -1900,6 +1920,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               }
             : { status: terminalStatus, failure: null }),
         });
+        yield* offerUnreadWakes(terminalStatus);
         if (
           terminalStatus === "completed" &&
           turnInput !== undefined &&
@@ -1941,6 +1962,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const nativeItemId = nonEmpty(entry["id"]) ?? `${method}:${yield* random.uuidV4()}`;
         const previous = state.entries.get(nativeItemId);
         rememberHistoryEntry(nativeItemId, entry, historyEventId);
+        markWakesRead(entry);
         yield* projectHistoryEntry(entry, nativeItemId, input.threadId, { previous });
         return;
       }
@@ -1957,6 +1979,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const patch = Array.isArray(record["patch"]) ? record["patch"] : [];
         const patched = applyVibeHistoryPatch(stored, patch);
         rememberHistoryEntry(entryId, patched, historyEventId);
+        markWakesRead(patched);
         yield* projectHistoryEntry(patched, entryId, input.threadId, { previous: stored, patch });
         return;
       }
@@ -2972,6 +2995,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         state.observedTurns.clear();
         spawns.clear();
         backgroundProcesses.clear();
+        unreadWakes = [];
         childThreads.clear();
         state.turnOrdinals.clear();
         state.childSessions.clear();
@@ -3339,9 +3363,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const previous = connection.runtimeMode ?? "full-access";
         connection.runtimeMode = runtimeMode;
         if (!problem) return;
-        // Without a looser mode Vibe only asks more than needed until the next turn applies it.
-        if (!isRuntimeModeAbove(previous, runtimeMode))
+        // Without a looser mode Vibe only asks more than needed. Reopening the session for the next
+        // turn applies it, or tells the user why Vibe refuses.
+        if (!isRuntimeModeAbove(previous, runtimeMode)) {
+          connection.toolsFingerprint = undefined;
           return yield* Effect.logWarning(problem.message);
+        }
         // Without a stricter one, work could go on with more access than T3 shows.
         yield* Deferred.fail(
           termination,
@@ -4004,19 +4031,23 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     // Interrupting a Vibe turn leaves the subagents it started running.
     const interruptSubagents = Effect.suspend(() => {
       wakeGeneration++;
+      unreadWakes = [];
       return Effect.forEach(
         [...state.childSessions].filter(([, { active }]) => active),
         ([sessionId]) =>
           Effect.gen(function* () {
             const spawn = [...spawns.values()].find(({ childId }) => childId === sessionId);
             if (spawn) spawn.stopping ??= yield* Deferred.make<void>();
-            yield* interruptSubagent(sessionId);
-          }).pipe(
-            Effect.timeout("5 seconds"),
-            Effect.catch((cause) =>
-              Effect.logWarning("Vibe did not confirm stopping a subagent", { cause }),
-            ),
-          ),
+            const stopping = spawn?.stopping;
+            yield* interruptSubagent(sessionId).pipe(
+              Effect.timeout("5 seconds"),
+              Effect.catch((cause) => {
+                // It may still finish by itself, which is then not a cancellation.
+                if (spawn?.stopping === stopping) delete spawn?.stopping;
+                return Effect.logWarning("Vibe did not confirm stopping a subagent", { cause });
+              }),
+            );
+          }),
         { concurrency: "unbounded", discard: true },
       );
     });

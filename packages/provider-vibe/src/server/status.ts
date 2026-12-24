@@ -193,6 +193,7 @@ const readVibeAllowanceFingerprint = Effect.fn("VibeStatus.readAllowanceFingerpr
 });
 
 interface VibeProbeResult {
+  readonly smartApprove?: boolean;
   readonly version: string | null;
   readonly models: ReadonlyArray<ServerProviderModel>;
   readonly installed: boolean;
@@ -275,6 +276,7 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
           version = serverInfo.version;
           let config = yield* client.configRead();
           let account: VibeAccountStatus | undefined;
+          let smartApprove = false;
           // `account/read` only answers for a session; an ephemeral one is deleted right after.
           yield* client
             .sessionStart({
@@ -298,6 +300,24 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
                   // Vibe fetches its model catalog for a session; before that it lists only its built-in model.
                   yield* client.sessionReadyWait(state.session.id).pipe(Effect.ignore);
                   config = yield* client.configRead();
+                  const policies = yield* client
+                    .request("agents/list", { sessionId: state.session.id })
+                    .pipe(
+                      Effect.flatMap(
+                        Schema.decodeUnknownEffect(
+                          Schema.Struct({
+                            approvalPolicies: Schema.Array(Schema.Struct({ name: Schema.String })),
+                          }),
+                        ),
+                      ),
+                      Effect.timeoutOption("2 seconds"),
+                      Effect.orElseSucceed(Option.none),
+                    );
+                  smartApprove =
+                    Option.isSome(policies) &&
+                    policies.value.approvalPolicies.some(
+                      (policy) => policy.name === "smart-approve",
+                    );
                 }).pipe(
                   Effect.ensuring(
                     client
@@ -312,6 +332,7 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
             );
           return {
             version,
+            smartApprove,
             models: vibeModelsFromConfig(config, fallbackModels),
             installed: true,
             account,
@@ -367,7 +388,12 @@ export const checkVibeProviderStatus = Effect.fn("VibeStatus.checkVibeProviderSt
     EMPTY_CAPABILITIES,
   );
   return buildServerProvider({
-    presentation: VIBE_PRESENTATION,
+    presentation: probe.smartApprove
+      ? {
+          ...VIBE_PRESENTATION,
+          supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        }
+      : VIBE_PRESENTATION,
     enabled: true,
     checkedAt,
     models,

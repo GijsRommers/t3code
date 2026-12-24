@@ -1064,6 +1064,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
                   },
                 };
           }
+          if (method === "agents/list")
+            return { result: { approvalPolicies: raceLive ? [] : [{ name: "smart-approve" }] } };
           if (method === "session/start") probeSessions.push(params["kind"]);
           if (method === "session/delete") probeSessions.push(params["sessionId"]);
           if (method === "account/read") {
@@ -1120,6 +1122,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         const raced = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cached).pipe(
           withSpawner,
         );
+        expect(healthy.supportedRuntimeModes).toContain("auto");
+        expect(raced.supportedRuntimeModes).not.toContain("auto");
         expect(raced.usageLimits?.windows[0]?.usedPercent).toBe(30);
         expect(methods).toEqual([
           "initialize",
@@ -1131,6 +1135,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "identity/read",
           "session/ready/wait",
           "config/read",
+          "agents/list",
           "session/delete",
           "initialize",
           "config/read",
@@ -1139,6 +1144,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "identity/read",
           "session/ready/wait",
           "config/read",
+          "agents/list",
           "session/delete",
         ]);
       }),

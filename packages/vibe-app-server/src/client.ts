@@ -343,6 +343,7 @@ export const McpState = Schema.Struct({
       pluginName: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
+  discoveryErrors: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 const McpReadResult = Schema.Struct({ mcp: McpState });
 

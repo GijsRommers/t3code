@@ -82,7 +82,6 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import {
   applyVibeHistoryPatch,
   stripT3PromptInstructions,
-  vibeMcpServers,
   VIBE_PROVIDER,
   VibeModeUnavailableError,
   VibeSignInRequiredError,
@@ -123,6 +122,7 @@ import {
 import { makeVibeMcpAppCaptures, makeVibeMcpAppRequests } from "./mcpApps.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";
 import { makeVibeSteerReceipts } from "./steerReceipts.ts";
+import { vibeMcpServers, vibeToolsEnvironment } from "./sessionTools.ts";
 
 // Resume needs a visible native user entry as a rewind anchor. The display
 // annotation lets T3 omit that synthetic entry from its conversation.
@@ -257,6 +257,8 @@ interface VibeConnection {
   attachedSessionId: string | undefined;
   unreconciledSessionId: string | undefined;
   fileToolCwd: string | undefined;
+  /** The user's tools this process started with; undefined once it needs a restart to use them. */
+  toolsFingerprint: string | undefined;
 }
 
 const isTurnTerminalNotification = (method: string) =>
@@ -411,10 +413,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const termination = yield* Deferred.make<never, ProviderAdapter.ProviderAdapterProtocolError>();
 
     const spawnClient = Effect.fn("VibeAdapter.spawnClient")(function* (interactive = false) {
+      const tools = (yield* mcpSessions.read(input.threadId))?.tools;
       const spawned = yield* spawnVibeAppServer({
         settings: options.settings,
         cwd,
-        environment,
+        environment: vibeToolsEnvironment(environment, tools),
         clientName: "t3-code",
         capabilities: {
           callbackKinds: ["approval", "user_input"],
@@ -443,7 +446,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const { version } = spawned.serverInfo;
       if (nativeFork.version !== version)
         nativeFork = { version, supported: protocolVersion === 1 };
-      return { client, canInspectStoredSession: protocolVersion === 1 };
+      return {
+        client,
+        canInspectStoredSession: protocolVersion === 1,
+        toolsFingerprint: tools?.fingerprint ?? "",
+      };
     });
 
     const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
@@ -466,6 +473,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       instanceId: options.instanceId,
       threadId: input.threadId,
       reportStartup: mcpSessions.reportStartup,
+      mcpSession: mcpSessions.read(input.threadId),
+      reopenForNextTurn: () => {
+        connection.toolsFingerprint = undefined;
+      },
       session: () => {
         const { client, scope, closing, attachedSessionId: sessionId } = connection;
         return closing || sessionId === undefined || state.thread === undefined
@@ -2287,7 +2298,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
     const openConnection = Effect.fn("VibeAdapter.openConnection")(function* (interactive = false) {
       const scope = yield* Scope.fork(sessionScope);
-      const { client, canInspectStoredSession } = yield* spawnClient(interactive).pipe(
+      const { client, canInspectStoredSession, toolsFingerprint } = yield* spawnClient(
+        interactive,
+      ).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.onError(() => Scope.close(scope, Exit.void)),
       );
@@ -2300,6 +2313,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         attachedSessionId: undefined,
         unreconciledSessionId: undefined,
         fileToolCwd: undefined,
+        toolsFingerprint,
       };
       openConnections.add(connection);
       yield* Scope.addFinalizer(
@@ -2644,10 +2658,43 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           }),
         );
       }
+      if (!backgroundProcesses.isEmpty()) {
+        return yield* keepsNativeThread(
+          ensureInput,
+          new VibeModeUnavailableError({
+            detail:
+              "Changing Plan mode would end the commands Vibe runs in the background. Wait for them to finish, or press Stop, then send the message again.",
+          }),
+        );
+      }
       yield* replaceConnection(connection.interactive).pipe(
         Effect.mapError((cause) =>
           unconfirmed("Vibe could not restart to change Plan mode.", cause),
         ),
+      );
+    });
+
+    /**
+     * Whether the user's tools changed since this process started. It has to be replaced to get
+     * them, so while it still has work it keeps the old ones and a later turn asks again.
+     */
+    const needsToolsRestart = Effect.fn("VibeAdapter.needsToolsRestart")(function* (
+      turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+    ) {
+      const { message, resume, restartContinuationOfRunId, threadId } = turnInput;
+      const wake = message.createdBy === "agent" && message.creationSource === "provider";
+      if (wake || resume || restartContinuationOfRunId !== undefined) return false;
+      let mcpSession = yield* mcpSessions.read(threadId);
+      if (mcpSession?.refreshGatewayTools)
+        mcpSession = yield* mcpSession.refreshGatewayTools(turnInput.appThread);
+      return (
+        !connection.closing &&
+        connection.toolsFingerprint !== (mcpSession?.tools?.fingerprint ?? "") &&
+        !state.activeTurn &&
+        !state.startingRun &&
+        state.callbackByRequest.size === 0 &&
+        !hasBackgroundWork() &&
+        state.thread?.goal?.status !== "active"
       );
     });
 
@@ -2703,7 +2750,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       // No `worktree`: T3 already owns the checkout, so Vibe runs in place at `cwd`. Vibe
       // rejects `worktree` on resume, and `existing` fails outside linked worktrees.
       const agentConfig = {
-        mcpServers: planning ? [] : vibeMcpServers(mcpSession),
+        mcpServers: planning ? [] : yield* vibeMcpServers(mcpSession),
         ...(planning ? { enabledTools: VIBE_PLAN_TOOLS } : {}),
         cwd: threadCwd,
         headless: !connection.interactive,
@@ -3316,11 +3363,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const interactive = command !== null;
       const changingPlan = planning !== (connection.planning ?? planning);
       const switchMode = interactive !== connection.interactive;
+      const changedTools = yield* needsToolsRestart(turnInput);
       const fresh =
         connection.pristine === true && state.observedTurns.size === 0 && state.entries.size === 0;
       if (switchMode) {
         if (state.activeTurn || state.startingRun || state.callbackByRequest.size || hasLiveChild())
           return yield* adapterError("Wait for Vibe to finish before changing the goal.");
+        if (!backgroundProcesses.isEmpty())
+          return yield* adapterError(
+            "Starting or leaving a goal would end the commands Vibe runs in the background. Wait for them to finish, or press Stop, then send the message again.",
+          );
         if (!interactive && connection.attachedSessionId) {
           const current = yield* connection.client
             .sessionRead({
@@ -3341,12 +3393,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             );
         }
         yield* replaceConnection(interactive);
+      } else if (changedTools && !changingPlan) {
+        yield* replaceConnection(interactive);
       }
       if (connection.attachedSessionId === undefined || changingPlan) {
         yield* adoptThread({
           threadId: turnInput.threadId,
           existingProviderThread: state.thread ?? turnInput.providerThread,
-          ...((switchMode || changingPlan) && fresh ? { forceNewNativeThread: true } : {}),
+          ...((switchMode || changingPlan || changedTools) && fresh
+            ? { forceNewNativeThread: true }
+            : {}),
           runtimePolicy: turnInput.runtimePolicy,
           modelSelection: turnInput.modelSelection,
         });

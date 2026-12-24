@@ -198,8 +198,6 @@ const make = Effect.gen(function* () {
       (candidate) => candidate.id === input.providerThreadId,
     );
     if (providerThread === undefined) return undefined;
-    const live = yield* resolve(input).pipe(Effect.option);
-    if (Option.isSome(live) && live.value.mcpSignIn.ownServersOnly) return undefined;
     const routed = yield* gateway.value.signInTarget(
       input.threadId,
       providerThread.providerInstanceId,

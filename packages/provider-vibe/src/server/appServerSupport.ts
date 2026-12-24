@@ -1,4 +1,3 @@
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/attachmentPrompt";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -251,22 +250,6 @@ export function applyVibeHistoryPatch(
     }
   }
   return result;
-}
-
-/** T3's per-thread MCP endpoint as a Vibe session MCP server, so Vibe agents get T3's tools. */
-export function vibeMcpServers(
-  session: Pick<McpProviderSessionConfig, "endpoint" | "authorizationHeader"> | undefined,
-) {
-  return session === undefined
-    ? []
-    : [
-        {
-          transport: "streamable-http" as const,
-          name: "t3-code",
-          url: session.endpoint,
-          headers: { Authorization: session.authorizationHeader },
-        },
-      ];
 }
 
 const T3_PROMPT_ENVELOPE =

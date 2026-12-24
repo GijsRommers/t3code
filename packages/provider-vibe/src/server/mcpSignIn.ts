@@ -1,3 +1,4 @@
+import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type { ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -6,6 +7,7 @@ import {
   type PendingMcpSignIn,
   relayMcpOAuthCallback,
 } from "@t3tools/provider-core/server/mcpOAuthCallback";
+import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { McpState, type VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import type { VibeAppServerError } from "@t3tools/vibe-app-server/errors";
@@ -18,6 +20,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import { asRecord, nonEmpty } from "./record.ts";
+import { vibeMcpServerName } from "./sessionTools.ts";
 
 /** The Vibe session a thread is attached to now. */
 interface VibeMcpSession {
@@ -58,15 +61,22 @@ const vibeErrorOf = (error: VibeAppServerError) =>
 const isTurnConflict = (error: VibeAppServerError) =>
   asRecord(vibeErrorOf(error)?.["data"])?.["harnessCode"] === "turn_conflict";
 
+/** What Vibe says of a server that refused the headers it was given; it has no code for this. */
+const REJECTED = "authentication was rejected";
+
 /**
- * Signs the MCP servers of Vibe's own config in through its app server. Vibe's error text can
- * quote the OAuth state, so none of it is shown or kept.
+ * Signs the MCP servers of Vibe's own config in through its app server, and reports the T3
+ * servers that T3 has to sign in. Vibe's error text can quote the OAuth state, so none of it is
+ * shown or kept.
  */
 export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (options: {
   readonly instanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly reportStartup: McpProviderSessions["Service"]["reportStartup"];
   readonly session: () => VibeMcpSession | undefined;
+  readonly mcpSession: Effect.Effect<McpProviderSessionConfig | undefined>;
+  /** Vibe reads a server's headers once, so one T3 signed in needs a new process. */
+  readonly reopenForNextTurn: () => void;
 }) {
   const logins = new Map<string, VibeMcpLogin>();
   // Reports and reconnects run in the order they were asked for.
@@ -91,11 +101,47 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
       );
     });
 
+  /** The thread's T3 servers by the name Vibe gives them. One replaces Vibe's own of that name. */
+  const t3Servers = Effect.map(
+    options.mcpSession,
+    (session) =>
+      new Map(
+        session?.tools?.servers.map((server) => [vibeMcpServerName(server.name), server] as const),
+      ),
+  );
+
+  /** Whether T3 can help a server that refused Vibe: with a sign-in, not a new API key. */
+  const needsT3SignIn = Effect.fn("VibeMcpSignIn.needsT3SignIn")(function* ({
+    name,
+    transport,
+  }: ResolvedMcpServer) {
+    if (transport.type !== "http") return false;
+    if (!transport.headers.some((header) => header.name.toLowerCase() === "authorization"))
+      return true;
+    const required = (yield* options.mcpSession)?.gatewaySignInRequired;
+    return required !== undefined && (yield* required(name));
+  });
+
   const report = Effect.fn("VibeMcpSignIn.report")(function* (
     session: VibeMcpSession,
-    { sources }: typeof McpState.Type,
+    { sources, discoveryErrors }: typeof McpState.Type,
   ) {
-    const servers = sources.filter((source) => source.kind === "server");
+    const supplied = yield* t3Servers;
+    const signIn = { threadId: options.threadId, providerThreadId: session.providerThreadId };
+    const servers = sources.filter(
+      (source) => source.kind === "server" && !supplied.has(source.name),
+    );
+    for (const { name, status } of sources) {
+      const server = supplied.get(name);
+      if (server === undefined) continue;
+      const refused = status === "needs_auth" || discoveryErrors?.[name] === REJECTED;
+      yield* options.reportStartup(
+        options.threadId,
+        options.instanceId,
+        server.name,
+        refused && (yield* needsT3SignIn(server)) ? { canDisable: true, signIn } : null,
+      );
+    }
     const waiting = servers.filter((source) => source.status === "needs_auth");
     // A rejected API key reads as `needs_auth` too, but Vibe only signs in to OAuth servers. A
     // plugin's servers are not in the config, and Vibe signs in to any of them.
@@ -109,18 +155,13 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
       configured.flatMap(({ name, auth }) => (auth?.type === "oauth" ? [name] : [])),
     );
     for (const source of servers) {
-      const signIn =
+      const needsSignIn =
         waiting.includes(source) && (source.pluginName != null || oauth.has(source.name));
       yield* options.reportStartup(
         options.threadId,
         options.instanceId,
         source.name,
-        signIn
-          ? {
-              canDisable: false,
-              signIn: { threadId: options.threadId, providerThreadId: session.providerThreadId },
-            }
-          : null,
+        needsSignIn ? { canDisable: true, signIn } : null,
       );
     }
   });
@@ -189,6 +230,10 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
     const session = yield* currentSession(providerThread.nativeThreadRef?.nativeId);
     const { client, sessionId } = session;
     const fail = (detail: string) => new ProviderMcpSignInError({ server, detail });
+    if ((yield* t3Servers).has(vibeMcpServerName(server)))
+      return yield* fail(
+        `T3 Code couldn't sign in to ${server}, and Vibe can't sign in to servers added in T3 Code.`,
+      );
     // A notice can outlive its problem, as when another client signed the server in.
     const state = yield* client
       .mcpRead(sessionId)
@@ -269,9 +314,9 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
     /** Versions without `mcp/read` have no sign-in either, so they report nothing. */
     onAttached: sync,
     signIn: {
-      ownServersOnly: true,
       start,
       complete,
+      reconnect: () => Effect.sync(options.reopenForNextTurn),
     } satisfies ProviderAdapter.ProviderAdapterMcpSignIn,
   };
 });

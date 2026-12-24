@@ -21,15 +21,19 @@ Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` 
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. If Vibe starts its own subagents instead, open one to follow its work or stop it without stopping the rest. When one finishes after Vibe's turn has ended, the thread continues with its result. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
-Vibe can start a command in the background, such as a test run, and wait for it. The thread shows **Working** until the command ends, then Vibe continues with the result. Commands that Vibe leaves running without waiting, such as a dev server, don't continue the thread when they end. **Stop** ends both kinds. Vibe's own subagents can't wait this way.
+Vibe can start a command in the background, such as a test run, and wait for it. The thread shows **Working** until the command ends, then Vibe continues with the result. Commands that Vibe leaves running without waiting, such as a dev server, don't continue the thread when they end. **Stop** ends both kinds. Vibe has to restart to change Plan mode or to start or leave a goal, so finish or stop these commands first. Vibe's own subagents can't wait this way.
 
 ## MCP servers
 
-Vibe uses the MCP servers in its own config, not the ones you add in T3 Code. When one that uses OAuth needs you to sign in, open **Settings → Tools**, select **Sign in** next to it, and approve in your browser. If the browser can't open the last page, which is normal on a remote environment, paste that page's address into **Finish sign-in**.
+Vibe gets the [MCP servers you add in T3 Code](./tools.md) as well as the ones in its own config. If both have a server with the same name, Vibe uses the one from T3 Code. Skills and servers you switch off in T3 Code are off in its Vibe threads too, and your Vibe config stays as it is. If your Vibe config sets `enabled_skills`, Vibe uses only that list and ignores skills switched off in T3 Code.
 
-If you sign in while Vibe is working, the server connects when the turn ends. Finish one sign-in before you start another. Vibe receives them all on the same port unless you give a server its own `redirect_port`, and a sign-in you abandon keeps that port for up to 10 minutes.
+A change in **Settings → Tools** applies to a Vibe thread from your next message. While a Vibe subagent or a background command is still running, a goal is active or a question is open, the thread keeps its current tools, and the change applies to the first message after that. In Plan mode, Vibe gets none of T3 Code's servers.
 
-On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from the MCP servers in your Vibe configuration appear below their tool calls. T3 Code asks before each tool an app runs, because Vibe doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
+When a server that uses OAuth needs you to sign in, open **Settings → Tools**, select **Sign in** next to it, and approve in your browser. T3 Code keeps the sign-in for servers you added in T3 Code, and Vibe keeps it for the ones in its own config. If the browser can't open the last page, which is normal on a remote environment, paste that page's address into **Finish sign-in**.
+
+If you sign in to a server from Vibe's own config while Vibe is working, the server connects when the turn ends. Finish one such sign-in before you start another. Vibe receives them all on the same port unless you give a server its own `redirect_port`, and a sign-in you abandon keeps that port for up to 10 minutes.
+
+On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from these servers appear below their tool calls. T3 Code asks before each tool an app runs, because Vibe doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
 
 ## Usage and voice
 

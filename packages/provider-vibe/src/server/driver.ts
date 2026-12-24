@@ -129,6 +129,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     );
 
     const account = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
+    const smartApprove = yield* Ref.make(false);
     const rescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(rescans));
     const providerScope = yield* Effect.scope;
@@ -153,7 +154,9 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       return undefined;
     }, accountReadLock.withPermits(1));
     const checkProvider = readLiveAccount().pipe(
-      Effect.andThen(checkVibeProviderStatus(effectiveConfig, processEnv, cwd, account)),
+      Effect.andThen(
+        checkVibeProviderStatus(effectiveConfig, processEnv, cwd, account, smartApprove),
+      ),
       Effect.map(stampIdentity),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );

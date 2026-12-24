@@ -1150,6 +1150,22 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "agents/list",
           "session/delete",
         ]);
+        // A probe without an answer keeps the last confirmed Auto; an answer without it drops Auto.
+        const offered = yield* Ref.make(true);
+        const checkModes = checkVibeProviderStatus(
+          settings,
+          {},
+          process.cwd(),
+          cached,
+          offered,
+        ).pipe(
+          withSpawner,
+          Effect.map((snapshot) => snapshot.supportedRuntimeModes?.includes("auto")),
+        );
+        configFails = true;
+        expect(yield* checkModes).toBe(true);
+        configFails = false;
+        expect(yield* checkModes).toBe(false);
       }),
   );
 

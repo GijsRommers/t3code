@@ -131,10 +131,58 @@ export type CloudSpeechModel = typeof CloudSpeechModel.Type;
 export const CloudSpeechModels = Schema.Struct({ models: Schema.Array(CloudSpeechModel) });
 export type CloudSpeechModels = typeof CloudSpeechModels.Type;
 
+export const MistralIssue = Schema.Literals([
+  "auth",
+  "billing",
+  "credits",
+  "plan",
+  "quota",
+  "spending",
+  "throttle",
+  "capacity",
+  "zero-rate",
+  "invoice",
+  "vibe",
+]);
+export type MistralIssue = typeof MistralIssue.Type;
+
+export function mistralIssueMessage(issue: MistralIssue, retryAt?: string) {
+  const retry = retryAt ? ` Retry at ${retryAt}.` : " Try again later.";
+  switch (issue) {
+    case "auth":
+      return "Mistral rejected the key or its permissions. Check https://console.mistral.ai/api-keys";
+    case "zero-rate":
+      return "Mistral allows no requests per minute for this model. Check https://admin.mistral.ai/plateforme/limits";
+    case "invoice":
+      return "A Mistral payment failed. Review outstanding invoices at https://admin.mistral.ai/organization/billing";
+    case "credits":
+      return "Mistral reports that prepaid credits ran out. Top up at https://admin.mistral.ai/organization/billing";
+    case "plan":
+      return "This Mistral plan does not include API access. Review https://admin.mistral.ai/subscription/upgrade";
+    case "billing":
+      return "Mistral blocked this request for billing. Check payments at https://admin.mistral.ai/organization/billing";
+    case "spending":
+      return `A Mistral spending limit was reached.${retryAt ? retry : ""} Check https://admin.mistral.ai/organization/spending-limits`;
+    case "quota":
+    case "vibe":
+      return `Mistral’s ${issue === "vibe" ? "Vibe" : "API"} allowance ran out.${retryAt ? retry : ""} Check https://admin.mistral.ai/organization/usage`;
+    case "capacity":
+      return `Mistral has no capacity for this request.${retry}`;
+    case "throttle":
+      return `Mistral rate limited this request.${retry} Review https://admin.mistral.ai/plateforme/limits`;
+  }
+}
+
+export const MistralErrorFields = {
+  mistralIssue: Schema.optionalKey(MistralIssue),
+  retryAt: Schema.optionalKey(Schema.String),
+};
+
 export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
   "CloudSpeechError",
   {
     provider: CloudSpeechProvider,
+    ...MistralErrorFields,
     cause: SpeechErrorCause,
     reason: Schema.Literals([
       "missing-key",
@@ -149,6 +197,8 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
   { httpApiStatus: 422 },
 ) {
   override get message() {
+    if (this.provider === "mistral" && this.mistralIssue)
+      return mistralIssueMessage(this.mistralIssue, this.retryAt);
     const name = CLOUD_SPEECH_PROVIDER_NAMES[this.provider];
     switch (this.reason) {
       case "missing-key":

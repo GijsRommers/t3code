@@ -41,6 +41,7 @@ export function ReadAloudButton(props: {
         : m(msg`Read aloud`);
   return (
     <Pressable
+      accessibilityTitle={label}
       onPress={() => {
         void readAloudController
           .toggle(id, props.text, settings, { windowsDrivePaths: props.windowsDrivePaths })

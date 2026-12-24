@@ -1,3 +1,5 @@
+import { mistralIssue } from "@t3tools/shared/mistral";
+import { mistralIssueMessage } from "@t3tools/contracts/speech";
 import {
   NodeId,
   RunId,
@@ -137,9 +139,11 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
   const nativeError = asRecord(error);
   const code = nativeError?.["code"];
   const details = asRecord(nativeError?.["details"]);
-  if (code === "invalid_api_key" || details?.["apiErrorCode"] === "invalid_api_key") {
+  const httpStatus = details?.["httpStatus"];
+  const issue = mistralIssue(httpStatus, details?.["apiErrorCode"] ?? code);
+  if (code === "invalid_api_key" || issue === "auth") {
     return makeProviderFailure({
-      message: new VibeSignInRequiredError().message,
+      message: new VibeSignInRequiredError().message + " " + mistralIssueMessage("auth"),
       class: "provider_error",
       code: "invalid_api_key",
     });
@@ -158,13 +162,19 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
       code,
     });
   }
-  const httpStatus = details?.["httpStatus"];
-  if (code === "usage_limit" || httpStatus === 402 || code === "rate_limit" || httpStatus === 429) {
-    const throttled = code === "rate_limit" || (code !== "usage_limit" && httpStatus === 429);
+  if (issue && issue !== "vibe" && issue !== "throttle") {
+    return makeProviderFailure({
+      class: "provider_error",
+      code: "mistral_" + issue,
+      message: mistralIssueMessage(issue),
+    });
+  }
+  if (code === "usage_limit" || issue === "vibe" || code === "rate_limit" || issue === "throttle") {
+    const throttled = issue !== "vibe" && code !== "usage_limit";
     return makeProviderFailure({
       class: "usage_limit",
       code: throttled ? VIBE_RATE_LIMIT_CODE : VIBE_USAGE_LIMIT_CODE,
-      message: throttled ? "Vibe is rate limited. Try again shortly." : "Vibe usage limit reached.",
+      message: mistralIssueMessage(throttled ? "throttle" : "vibe"),
     });
   }
   const unavailable = typeof httpStatus === "number" && httpStatus >= 500;

@@ -324,6 +324,7 @@ it.effect("classifies dictation limits only from RPC codes and HTTP statuses", (
         ),
       );
 
+    expect(yield* startError({ code: "2308", message: "private" })).toContain("prepaid credits");
     expect(yield* startError({ code: "402", message: "Audio device busy" })).toContain(
       "usage limit",
     );
@@ -331,7 +332,7 @@ it.effect("classifies dictation limits only from RPC codes and HTTP statuses", (
       "usage limit",
     );
     expect(yield* startError({ code: "billing_error", message: "No microphone" })).toContain(
-      "usage limit",
+      "billing",
     );
     expect(yield* startError({ code: "429", message: "Audio device busy" })).toContain(
       "rate limited",

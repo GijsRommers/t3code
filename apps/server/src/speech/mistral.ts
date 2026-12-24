@@ -1,3 +1,7 @@
+import * as DateTime from "effect/DateTime";
+import { mistralIssue as classifyMistralIssue } from "@t3tools/shared/mistral";
+import * as Clock from "effect/Clock";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import {
   CloudSpeechError,
   MistralModelId,
@@ -150,11 +154,70 @@ export function mistralVoiceChoices({ data }: MistralVoiceCatalog) {
   });
 }
 
+const errorFields = {
+  code: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+  message: Schema.optional(Schema.String),
+};
+export const MistralErrorBody = Schema.Struct({
+  ...errorFields,
+  error: Schema.optional(Schema.Struct(errorFields)),
+});
+
+export function mistralSpeechIssue(status: number, body: typeof MistralErrorBody.Type) {
+  const mistralIssue = classifyMistralIssue(status, body.error?.code ?? body.code);
+  if (!mistralIssue) return {};
+  const reason: CloudSpeechError["reason"] =
+    mistralIssue === "auth"
+      ? "rejected-key"
+      : mistralIssue === "throttle" || mistralIssue === "capacity"
+        ? "rate-limit"
+        : "unavailable";
+  return { mistralIssue, reason } as const;
+}
+
+export const mistralResponseError = Effect.fn("CloudSpeech.mistralResponseError")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const body = yield* HttpClientResponse.schemaBodyJson(MistralErrorBody)(response).pipe(
+    Effect.timeout("2 seconds"),
+    Effect.orElseSucceed((): typeof MistralErrorBody.Type => ({})),
+  );
+  const fields = mistralSpeechIssue(response.status, body);
+  if (
+    fields.mistralIssue === "throttle" &&
+    response.headers["x-ratelimit-limit-req-minute"] === "0"
+  )
+    return { mistralIssue: "zero-rate", reason: "rate-limit" } as const;
+  if (
+    !fields.mistralIssue ||
+    !["throttle", "capacity", "quota", "spending", "vibe"].includes(fields.mistralIssue)
+  )
+    return fields;
+  const retry = response.headers["retry-after"]?.trim();
+  const message = body.error?.message ?? body.message;
+  const reset =
+    fields.mistralIssue === "spending"
+      ? message?.match(
+          /\bresets? (?:at |on )?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d| UTC))\b/i,
+        )?.[1]
+      : undefined;
+  const at =
+    retry && /^\d+$/.test(retry)
+      ? now + Number(retry) * 1000
+      : Date.parse(retry?.endsWith(" GMT") ? retry : (reset?.replace(/ UTC$/i, "Z") ?? ""));
+  return at > now && at <= 8.64e15
+    ? { ...fields, retryAt: DateTime.formatIso(DateTime.makeUnsafe(at)) }
+    : fields;
+});
+
+const isCloudSpeechError = Schema.is(CloudSpeechError);
 const failure = () => new CloudSpeechError({ provider: "mistral", reason: "unavailable" });
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decode = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
+      ...MistralErrorBody.fields,
       type: Schema.String,
       text: Schema.optional(Schema.String),
     }),
@@ -203,15 +266,15 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
     }),
     (ws) => Effect.sync(() => ws.close()),
   );
-  const reject = () => {
+  const reject = (error = failure()) => {
     if (failed || done) return;
     failed = true;
-    Queue.offerUnsafe(events, { type: "error", message: failure().message });
-    ready.reject(failure());
-    final.reject(failure());
+    Queue.offerUnsafe(events, { type: "error", message: error.message });
+    ready.reject(error);
+    final.reject(error);
   };
-  socket.addEventListener("error", reject);
-  socket.addEventListener("close", reject);
+  socket.addEventListener("error", () => reject());
+  socket.addEventListener("close", () => reject());
   socket.addEventListener("message", ({ data }) => {
     try {
       const event = decode(data);
@@ -247,7 +310,13 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
           final.resolve(event.text ?? transcript);
           break;
         case "error":
-          reject();
+          reject(
+            new CloudSpeechError({
+              provider: "mistral",
+              reason: "unavailable",
+              ...mistralSpeechIssue(0, event),
+            }),
+          );
           break;
       }
     } catch {
@@ -255,9 +324,10 @@ export const openMistralStream = Effect.fn("CloudSpeech.openMistralStream")(func
     }
   });
   const wait = <A>(promise: Promise<A>, duration: "15 seconds" | "2 minutes") =>
-    Effect.tryPromise({ try: () => promise, catch: failure }).pipe(
-      Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(failure()) }),
-    );
+    Effect.tryPromise({
+      try: () => promise,
+      catch: (cause) => (isCloudSpeechError(cause) ? cause : failure()),
+    }).pipe(Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(failure()) }));
   yield* wait(ready.promise, "15 seconds");
   const send = (payload: object) =>
     Effect.try({

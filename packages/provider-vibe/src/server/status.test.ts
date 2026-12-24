@@ -45,3 +45,15 @@ it("distinguishes Vibe throttling from billing failures", () => {
   });
   expect(vibeTurnFailure({ code: "rate_limit" }).resetAt).toBeUndefined();
 });
+
+it("keeps API billing failures separate from recoverable Vibe budgets", () => {
+  const failure = (apiErrorCode: number | string) =>
+    vibeTurnFailure({
+      code: "usage_limit",
+      details: { httpStatus: 402, apiErrorCode },
+    });
+  expect(failure("2304")).toMatchObject({ class: "usage_limit", code: "vibe_usage_limit" });
+  expect(failure(2303)).toMatchObject({ class: "provider_error", code: "mistral_quota" });
+  expect(failure(2308)).toMatchObject({ class: "provider_error", code: "mistral_credits" });
+  expect(failure(2314).message).toContain("subscription/upgrade");
+});

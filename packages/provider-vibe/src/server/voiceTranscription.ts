@@ -1,3 +1,5 @@
+import { mistralIssueMessage } from "@t3tools/contracts/speech";
+import { mistralIssue } from "@t3tools/shared/mistral";
 import {
   ProviderVoiceTranscriptionError,
   type ProviderVoiceTranscription,
@@ -31,24 +33,8 @@ const allowanceMessage =
 const throttleMessage = "Vibe dictation is rate limited. Try again shortly.";
 
 const allowanceText =
-  /\b(?:(?:usage|quota|billing|spending|budget)[\s_-]*(?:limit|exceeded|exhausted|reached|denied|error|failed)|payment required|payment failed|insufficient[\s_-]*(?:credits?|balance|funds|quota)|exceeded (?:your |the )?(?:monthly )?quota|(?:quota|credits?|allowance|balance|budget)[\s\S]*?(?:exceeded|exhausted|depleted|insufficient|reached)|model_billing_denied|completion_billing_denied|billing)/i;
-const throttleText = /\b(?:rate[\s_-]*limit(?:ed|ing|s)?|too many requests|throttl(?:ed|ing))\b/i;
-const allowanceCodes = new Set([
-  "402",
-  "2300",
-  "2302",
-  "2303",
-  "2304",
-  "2306",
-  "2308",
-  "2309",
-  "2310",
-  "2311",
-  "2312",
-  "2313",
-  "2314",
-]);
-const throttleCodes = new Set(["429", "1300"]);
+  /\b(?:(?:usage|quota|spending|budget)[ _-]limit|(?:quota|credits?|budget|allowance)[ _-](?:exceeded|exhausted|depleted|reached)|insufficient[ _-](?:credits?|balance|funds|quota)|exceeded (?:your |the )?(?:monthly )?quota|payment required|billing blocked)/i;
+const throttleText = /\b(?:rate[ _-]limit(?:ed|ing|s)?|too many requests|throttl(?:ed|ing))\b/i;
 
 function dictationLimit(message: string) {
   if (allowanceText.test(message)) return allowanceMessage;
@@ -63,9 +49,14 @@ function dictationLimit(message: string) {
 
 function dictationLimitFromCode(code: string) {
   const normalized = code.trim().toLowerCase();
-  if (allowanceCodes.has(normalized) || allowanceText.test(normalized)) return allowanceMessage;
-  if (throttleCodes.has(normalized) || throttleText.test(normalized)) return throttleMessage;
-  return undefined;
+  if (normalized === "402" || normalized === "usage_limit") return allowanceMessage;
+  if (normalized === "429" || normalized === "rate_limit") return throttleMessage;
+  const issue = mistralIssue(undefined, normalized);
+  if (issue === "throttle") return throttleMessage;
+  if (issue === "vibe" || issue === "quota") return allowanceMessage;
+  if (issue) return mistralIssueMessage(issue);
+  if (normalized === "billing_error") return mistralIssueMessage("billing");
+  return dictationLimit(normalized);
 }
 
 const mapVoiceError = (cause: unknown) => {

@@ -51,7 +51,8 @@ export function accountViewToUsageLimits(
       ...makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
-        message: "This Vibe account does not expose a monthly allowance.",
+        message:
+          "Vibe did not report an allowance. Check API usage and spending limits in Mistral.",
       }),
       externalUsage: { label: "Mistral usage", url: MISTRAL_USAGE_URL },
     };

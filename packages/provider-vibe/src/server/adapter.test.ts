@@ -1092,7 +1092,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           version: "3.1.0",
           status: "warning",
           auth: { status: "unknown" },
-          showInteractionModeToggle: false,
+          showInteractionModeToggle: true,
         });
         configFails = false;
         const healthy = yield* checkVibeProviderStatus(
@@ -2631,6 +2631,54 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
+  it.effect("restricts Plan mode and restores normal tools when implementing", () =>
+    Effect.gen(function* () {
+      let planning = false;
+      const vibe = yield* openFakeVibe((method, params) => {
+        if (method === "session/resume")
+          planning = Object.hasOwn(params["agentConfig"] as object, "enabledTools");
+        if (method === "runtime/read" && planning)
+          return {
+            result: { runtime: { bypassToolPermissions: false, tools: [{ name: "read_file" }] } },
+          };
+        return undefined;
+      });
+      const { runtime, turnInput, notify, takeEvent, takeRequest } = vibe;
+      yield* runtime.startTurn({
+        ...turnInput(1),
+        runtimePolicy: { ...vibe.runtimePolicy, interactionMode: "plan" },
+      });
+      expect(yield* takeRequest("session/resume")).toMatchObject({
+        agentConfig: {
+          agent: "ask",
+          autoApprove: false,
+          enabledTools: ["read_file", "grep", "ask_user_question"],
+          mcpServers: [],
+        },
+      });
+      yield* notify("history/entryAdded", {
+        entry: assistantMessage("proposal", "turn-1", "Proposed change", "in_progress"),
+      });
+      const draft = (yield* takeEvent("plan.updated")).plan;
+      expect(draft).toMatchObject({
+        kind: "proposed_plan",
+        status: "draft",
+        markdown: "Proposed change",
+      });
+      yield* notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      yield* takeEvent(
+        "plan.updated",
+        (event) => event.plan.id === draft.id && event.plan.status === "active",
+      );
+      yield* takeEvent("turn.terminal");
+      yield* runtime.startTurn(turnInput(2));
+      expect(planning).toBe(false);
+      expect(yield* takeRequest("session/resume")).toMatchObject({
+        agentConfig: { autoApprove: true },
+      });
+    }),
+  );
+
   it.effect("starts one turn at a time with its own selection and rejects stale controls", () =>
     Effect.gen(function* () {
       let modelWrites = 0;
@@ -2819,22 +2867,6 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       expect(
         (yield* Effect.flip(runtime.resumeThread({ providerThread, runtimePolicy })))._tag,
       ).toBe("ProviderAdapterProtocolError");
-      expect(
-        yield* Effect.flip(
-          runtime.startTurn({
-            ...input(4),
-            runtimePolicy: { ...runtimePolicy, interactionMode: "plan" },
-          }),
-        ),
-      ).toMatchObject({ detail: "Mistral Vibe does not support dedicated Plan mode" });
-      expect(
-        yield* Effect.flip(
-          runtime.resumeThread({
-            providerThread,
-            runtimePolicy: { ...runtimePolicy, interactionMode: "plan" },
-          }),
-        ),
-      ).toMatchObject({ detail: "Mistral Vibe does not support dedicated Plan mode" });
       yield* runtime.startTurn(input(4));
       expect(resumedAgents.at(-1)).toMatchObject({
         agent: "accept-edits",

@@ -417,6 +417,7 @@ export const readVibeImageAttachments = Effect.fn("VibeAppServer.readImageAttach
 });
 
 export const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
+export const VIBE_PLAN_TOOLS = [...VIBE_REVIEW_TOOLS, "ask_user_question"];
 
 export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(function* (
   client: VibeAppServer.VibeAppServerClient,

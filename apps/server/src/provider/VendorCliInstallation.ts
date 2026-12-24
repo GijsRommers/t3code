@@ -11,6 +11,7 @@ import {
   type VendorCliInstallDriver,
   vendorCliBinary,
   vendorCliInstallCommand,
+  vendorCliVersionBinary,
 } from "@t3tools/shared/vendorCliInstall";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -84,6 +85,7 @@ const DISPLAY_NAMES: Record<VendorCliInstallDriver, string> = {
   claudeAgent: "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 const SCRIPT_TIMEOUT = "15 minutes";
 const VERSION_TIMEOUT = "30 seconds";
@@ -160,6 +162,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
     claudeAgent: yield* SubscriptionRef.make(idle("claudeAgent")),
     codex: yield* SubscriptionRef.make(idle("codex")),
     antigravity: yield* SubscriptionRef.make(idle("antigravity")),
+    vibe: yield* SubscriptionRef.make(idle("vibe")),
   } satisfies Record<VendorCliInstallDriver, SubscriptionRef.SubscriptionRef<ProviderInstallState>>;
   // The one install running per driver. While it runs, its operation is the driver's state.
   const running = new Map<
@@ -190,12 +193,15 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
     const name = DISPLAY_NAMES[driver];
     const missing = () =>
       failure(driver, "verify", `The ${name} installer finished, but T3 Code cannot find the CLI.`);
-    const executablePath = yield* resolveCommandPath(vendorCliBinary(driver), { env }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-    );
-    if (executablePath === null) return yield* missing();
-    const spawn = yield* resolveSpawnCommand(executablePath, ["--version"], { env });
+    const find = (binary: string) =>
+      resolveCommandPath(binary, { env }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+    const executablePath = yield* find(vendorCliBinary(driver));
+    const versionPath = yield* find(vendorCliVersionBinary(driver));
+    if (executablePath === null || versionPath === null) return yield* missing();
+    const spawn = yield* resolveSpawnCommand(versionPath, ["--version"], { env });
     const output = yield* Effect.gen(function* () {
       const child = yield* spawner.spawn(
         ChildProcess.make(spawn.command, spawn.args, {

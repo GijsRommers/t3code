@@ -308,6 +308,10 @@ export const make = (input: {
               model: modelSelection.model,
             })
             .pipe(Effect.asVoid),
+        applyRuntimeMode: ({ providerThread, runtimeMode }) =>
+          calls
+            .suspend("applyRuntimeMode", { ...threadOf(providerThread), runtimeMode })
+            .pipe(Effect.asVoid),
         applyThreadTitle: ({ providerThread, title }) =>
           calls
             .suspend("applyThreadTitle", { ...threadOf(providerThread), title })

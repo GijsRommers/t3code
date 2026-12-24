@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Pure synchronous hashing keeps resolveAgentTools synchronous without a runtime dependency.
+import * as NodeCrypto from "node:crypto";
+
 import {
   type AgentToolsList,
   type AgentToolsMcpServer,
@@ -22,7 +25,7 @@ import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpS
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
  * the thread's own, disabled servers dropped. The fingerprint covers the full
- * config (a rotated secret counts) and is only compared, never sent.
+ * config (a rotated secret counts) as a digest, so it holds no secret.
  */
 export function resolveAgentTools(
   settings: ServerSettings,
@@ -54,7 +57,9 @@ export function agentTools(
   const fingerprint =
     servers.length === 0 && disabledSkills.length === 0 && disabledAgentMcpServers.length === 0
       ? ""
-      : JSON.stringify({ servers, disabledSkills, disabledAgentMcpServers });
+      : NodeCrypto.createHash("sha256")
+          .update(JSON.stringify({ servers, disabledSkills, disabledAgentMcpServers }))
+          .digest("hex");
   return {
     servers,
     disabledSkills,

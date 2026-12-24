@@ -6,6 +6,7 @@ import {
   ProviderSetupError,
 } from "@t3tools/contracts/providerSetup";
 import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
+import { VibeSettings } from "@t3tools/provider-vibe/settings";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 import * as Context from "effect/Context";
@@ -32,10 +33,12 @@ import {
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 const CODEX = ProviderDriverKind.make("codex");
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
+const VIBE = ProviderDriverKind.make("vibe");
 const hasBinaryPath = Schema.is(Schema.Struct({ binaryPath: Schema.String }));
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const decodeAntigravitySettings = Schema.decodeUnknownEffect(AntigravitySettings);
 const decodeClaudeSettings = Schema.decodeUnknownEffect(ClaudeSettings);
+const decodeVibeSettings = Schema.decodeUnknownEffect(VibeSettings);
 const isTerminal = (state: ProviderInstallState) =>
   state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled";
 
@@ -198,7 +201,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   ) {
     const instance = yield* instances.getInstance(instanceId);
     const driver = instance?.driverKind;
-    if (driver !== ANTIGRAVITY && driver !== CODEX && driver !== CLAUDE) {
+    if (driver !== ANTIGRAVITY && driver !== CODEX && driver !== CLAUDE && driver !== VIBE) {
       return yield* new ProviderSetupError({
         instanceId,
         operation,
@@ -246,6 +249,16 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         return yield* customExecutable();
       }
       return { driver, route: vendorRoute("claudeAgent", env) };
+    }
+    if (driver === VIBE) {
+      const config = yield* decodeVibeSettings(entry?.config ?? {}).pipe(
+        Effect.mapError(invalidConfig),
+      );
+      const binaryPath = config.binaryPath.trim();
+      if (refuseCustomExecutable && binaryPath && binaryPath !== "vibe-app-server") {
+        return yield* customExecutable();
+      }
+      return { driver, route: vendorRoute("vibe", env) };
     }
     const config = yield* decodeAntigravitySettings(entry?.config ?? {}).pipe(
       Effect.mapError(invalidConfig),
@@ -311,6 +324,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   for (const [vendorDriver, driver] of [
     ["claudeAgent", CLAUDE],
     ["codex", CODEX],
+    ["vibe", VIBE],
   ] as const) {
     yield* vendorInstallation.changes(vendorDriver).pipe(
       succeededOnce,

@@ -249,6 +249,18 @@ describe("Spec: Run Execution", () => {
     );
   });
 
+  it.effect("applies a runtime mode change to the turn that is already running", () => {
+    const t1 = Thread.ref("runtime-mode-live");
+    return story(
+      Story.runningTurn(t1, "long answer"),
+      Story.when(Thread.setRuntimeMode(t1, "approval-required")),
+      Story.call(Provider.applyRuntimeMode, { threadId: t1, runtimeMode: "approval-required" }),
+      Story.succeed(Provider.applyRuntimeMode),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed"]),
+    );
+  });
+
   describe("paragraph streaming", () => {
     const paragraphs = Story.make({
       name: "run-execution-paragraphs",

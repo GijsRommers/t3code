@@ -117,6 +117,7 @@ export const PublicSessionState = Schema.Struct({
     Schema.Struct({ items: Schema.Array(Schema.Unknown), paused: Schema.Boolean }),
   ),
   childSessions: Schema.optional(Schema.Array(Schema.Unknown)),
+  backgroundProcesses: Schema.optional(Schema.Array(Schema.Unknown)),
 });
 export type PublicSessionState = typeof PublicSessionState.Type;
 
@@ -231,6 +232,14 @@ export const ConfigEffective = Schema.Struct({
     ),
   ),
   narrator_enabled: Schema.optionalKey(Schema.Boolean),
+  mcp_servers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        auth: Schema.optionalKey(Schema.NullOr(Schema.Struct({ type: Schema.String }))),
+      }),
+    ),
+  ),
 });
 export type ConfigEffective = typeof ConfigEffective.Type;
 const ConfigEffectiveReadResult = Schema.Struct({ config: ConfigEffective });
@@ -287,6 +296,15 @@ const GoalGetResult = Schema.Struct({
 });
 const GoalSetResult = Schema.Struct({ goal: PublicGoal });
 const GoalClearResult = Schema.Struct({ cleared: Schema.Boolean });
+const McpAppCallToolResult = Schema.Struct({
+  result: Schema.Struct({
+    content: Schema.Array(Schema.Unknown),
+    structuredContent: Schema.optionalKey(Schema.Unknown),
+    isError: Schema.optionalKey(Schema.Boolean),
+    _meta: Schema.optionalKey(Schema.Unknown),
+  }),
+});
+const McpAppReadResourceResult = Schema.Struct({ contents: Schema.Array(Schema.Unknown) });
 const VoiceTranscribeStartResult = Schema.Struct({
   ok: Schema.Boolean,
   error: Schema.optional(Schema.NullOr(Schema.String)),
@@ -314,6 +332,20 @@ export const VoiceTranscriptionDelta = Schema.Struct({
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type VoiceTranscriptionDelta = typeof VoiceTranscriptionDelta.Type;
+
+export const McpState = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      /** `server`, or `connector` for one Mistral hosts. */
+      kind: Schema.String,
+      status: Schema.String,
+      pluginName: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+  discoveryErrors: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+const McpReadResult = Schema.Struct({ mcp: McpState });
 
 type ServerRequestHandler = (
   method: string,
@@ -401,6 +433,12 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
         typed("config/effective/read", ConfigEffectiveReadResult, { sessionId }),
         ({ config }) => config,
       ),
+    mcpRead: (sessionId: string) =>
+      Effect.map(typed("mcp/read", McpReadResult, { sessionId }), ({ mcp }) => mcp),
+    /** Answers once the sign-in ends; `mcp/authUrl` carries its page before that. */
+    mcpLogin: (input: { sessionId: string; name: string }) => request("mcp/login", input),
+    /** Connects every server again. Refused while a turn runs. */
+    mcpRefresh: (sessionId: string) => request("mcp/refresh", { sessionId }),
     configWrite: (input: {
       sessionId: string;
       ops: ReadonlyArray<ConfigWriteOperation>;
@@ -467,6 +505,18 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       idempotencyKey?: string | undefined;
       expectedGoalId: string;
     }) => typed("goal/clear", GoalClearResult, input),
+    mcpAppCallTool: (input: {
+      sessionId: string;
+      server: string;
+      toolName: string;
+      arguments: Record<string, unknown>;
+    }) =>
+      Effect.map(
+        typed("session/mcpApp/callTool", McpAppCallToolResult, input),
+        ({ result }) => result,
+      ),
+    mcpAppReadResource: (input: { sessionId: string; server: string; uri: string }) =>
+      typed("session/mcpApp/readResource", McpAppReadResourceResult, input),
     voiceTranscribeStart: (input: { sessionId: string; language?: string | undefined }) =>
       typed("voice/transcribeStart", VoiceTranscribeStartResult, {
         sessionId: input.sessionId,

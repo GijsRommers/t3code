@@ -310,6 +310,7 @@ describe("provider installation routing", () => {
     { kind: "codex", config: {}, expected: "vendor-start:codex" },
     { kind: "codex", config: { setupMode: "existing" }, expected: "vendor-start:codex" },
     { kind: "codex", config: { setupMode: "managed" }, expected: "codex-start" },
+    { kind: "vibe", config: {}, expected: "vendor-start:vibe" },
     { kind: "antigravity", config: {}, expected: "vendor-start:antigravity" },
     // Settings' Update and Reinstall keep maintaining a managed runtime that is already there.
     { kind: "antigravity", config: {}, managedRuntime: true, expected: "start" },
@@ -361,6 +362,7 @@ describe("provider installation routing", () => {
   it.effect.each([
     { kind: "claudeAgent", binaryPath: "/opt/claude/bin/claude" },
     { kind: "codex", binaryPath: "~/bin/codex" },
+    { kind: "vibe", binaryPath: "/opt/vibe/bin/vibe-app-server" },
   ])("refuses to install $kind over a custom executable", ({ kind, binaryPath }) =>
     Effect.gen(function* () {
       const id = ProviderInstanceId.make(kind);

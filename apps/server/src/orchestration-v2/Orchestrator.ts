@@ -63,6 +63,7 @@ import {
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   isDelegatedAppThread,
+  canStopNativeSubagent,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   OrchestrationV2Command,
@@ -6964,7 +6965,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
-    // Queued even while no session is live: it runs after any in-flight turn start publishes one.
+    // The two effects below are queued even while no session is live: they run after any in-flight
+    // turn start publishes one.
+    if (
+      command.type === "thread.runtime-mode.set" &&
+      updatedThread.runtimeMode !== thread.runtimeMode
+    ) {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:provider-session.apply-runtime-mode`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: { type: "provider-session.apply-runtime-mode" },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+    }
+
     if (
       (command.type === "thread.metadata.update" ||
         command.type === "thread.title.regeneration.complete") &&
@@ -16518,7 +16535,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       subagent === undefined ||
       subagent.runId !== command.runId ||
       subagent.origin !== "provider_native" ||
-      subagent.driver !== "claudeAgent" ||
+      !canStopNativeSubagent(subagent) ||
       subagent.nativeTaskRef?.strength !== "strong" ||
       subagent.nativeTaskRef.nativeId === null
     ) {

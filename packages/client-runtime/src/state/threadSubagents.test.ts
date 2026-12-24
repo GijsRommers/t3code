@@ -339,6 +339,14 @@ describe("resolveSubagentStopTarget", () => {
     });
   });
 
+  it("offers Stop for a Vibe agent only once its server links a thread to it", () => {
+    const vibe = { ...native, driver: ProviderDriverKind.make("vibe") };
+    expect(resolveSubagentStopTarget(vibe)).toBeNull();
+    expect(
+      resolveSubagentStopTarget({ ...vibe, childThreadId: ThreadId.make("child") }),
+    ).toMatchObject({ kind: "subagent" });
+  });
+
   it("hides native Stop when the task cannot be identified or stopped", () => {
     expect(resolveSubagentStopTarget({ ...native, nativeTaskRef: null })).toBeNull();
     expect(

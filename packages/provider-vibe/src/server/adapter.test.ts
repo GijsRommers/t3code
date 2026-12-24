@@ -1,5 +1,8 @@
 import { makeVibeAuth } from "./auth.ts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Stands in for the callback page Vibe opens on its own port.
+import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -24,9 +27,14 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import type {
+  McpProviderSessionConfig,
+  McpProviderSessionTools,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -51,6 +59,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { VibeSettings } from "../settings.ts";
 import { makeVibeAdapter } from "./adapter.ts";
 import { VibeDriver } from "./driver.ts";
@@ -147,11 +157,14 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     params: Record<string, unknown>;
     process: number;
   }> = [];
+  const environments: Array<ChildProcess.CommandOptions["env"]> = [];
+  /** The latest request of each method, for a reply the test sends itself. */
+  const requestIds = new Map<string, unknown>();
   const encoder = new TextEncoder();
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   let activeStdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
+  const send = (message: object) => Queue.offer(activeStdout, frame(message));
   let processCount = 0;
   let turnCount = 0;
   let agentConfig: { agent?: string; autoApprove?: boolean } = {};
@@ -162,6 +175,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
         return yield* realSpawner.spawn(command);
       }
       const process = ++processCount;
+      if (ChildProcess.isStandardCommand(command)) environments.push(command.options.env);
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       activeStdout = stdout;
@@ -191,6 +205,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
               seenRequests.push({ method, params, process });
+              requestIds.set(method, message["id"]);
               if (method === "session/start" || method === "session/resume") {
                 agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
               }
@@ -252,6 +267,8 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     send,
     responses,
     seenRequests,
+    environments,
+    requestIds,
     takeRequest,
   };
 });
@@ -263,7 +280,8 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
   promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
   refreshLimits: Effect.Effect<ServerProviderUsageLimits | undefined> = Effect.undefined,
 ) {
-  const { withSpawner, send, responses, seenRequests, takeRequest } = yield* fakeVibeProcess(reply);
+  const { withSpawner, send, responses, seenRequests, environments, requestIds, takeRequest } =
+    yield* fakeVibeProcess(reply);
   const instanceId = ProviderInstanceId.make("vibe");
   const threadId = ThreadId.make("vibe-thread");
   const modelSelection = { instanceId, model: "mistral-large" };
@@ -380,6 +398,8 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     turnInput,
     responses,
     seenRequests,
+    environments,
+    requestIds,
     takeNextEvent: Queue.take(events),
     takeEvent,
     takeRequest,
@@ -780,6 +800,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         }
       } else yield* vibe.notify("turn/completed", { turn: nativeTurn("native", "completed") });
       yield* vibe.takeRequest("goal/get");
+      // Between two turns of a goal no turn runs, but a network change must not end the session.
+      expect(yield* vibe.runtime.releaseOnNetworkChange!).toBe(false);
       if (scenario === "stop predecessor") {
         nativeId = "second";
         yield* vibe.send(hook(105));
@@ -2471,6 +2493,81 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("adds an MCP server's app to its tool call before the turn ends", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const vibe = yield* openFakeVibe((method, params) =>
+        method !== "session/mcpApp/readResource"
+          ? undefined
+          : params["uri"] === "ui://docs/broken"
+            ? { error: { code: "internal_error", message: "Server failed" } }
+            : {
+                notifications: [
+                  notification("turn/completed", { turn: nativeTurn("turn-1", "completed") }),
+                ],
+                result: { contents: [{ uri: params["uri"] }] },
+              },
+      ).pipe(
+        Effect.provideService(ProviderHost.ProviderHost, {
+          ...host,
+          snapshotMcpApp: ({ server, tool, resourceUri }) =>
+            Effect.succeed({ attachmentId: "stored-html", server, tool, resourceUri }),
+        }),
+      );
+      const { notify, takeEvent, takeRequest } = vibe;
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      const runTool = (id: string) =>
+        notify("history/entryAdded", {
+          entry: {
+            id,
+            turnId: "turn-1",
+            type: "effect",
+            detail: {
+              kind: "tool",
+              toolName: `mcp_docs.${id}`,
+              mcpApp: { kind: "mcp_server", server: "docs", resourceUri: `ui://docs/${id}` },
+            },
+            state: {
+              status: "completed",
+              outputText: "Found",
+              output: {
+                content: [{ type: "text", text: "Found" }],
+                structured_content: { hits: 1 },
+                _meta: { approval: { approvalSource: "auto" }, page: 2 },
+              },
+            },
+          },
+        });
+      const nextTool = takeEvent(
+        "turn_item.updated",
+        (event) => event.turnItem.type === "dynamic_tool",
+      ).pipe(Effect.map(({ turnItem }) => turnItem));
+
+      yield* runTool("broken");
+      expect(yield* nextTool).toMatchObject({ toolName: "mcp__docs__broken", output: "Found" });
+      yield* runTool("search");
+      expect(yield* nextTool).toMatchObject({ toolName: "mcp__docs__search", output: "Found" });
+      yield* takeRequest("session/mcpApp/readResource");
+      expect(yield* takeRequest("session/mcpApp/readResource")).toEqual({
+        sessionId: "native-session",
+        server: "docs",
+        uri: "ui://docs/search",
+      });
+      expect(yield* nextTool).toMatchObject({
+        toolName: "mcp__docs__search",
+        output: {
+          t3McpApp: { attachmentId: "stored-html", server: "docs", tool: "search" },
+          result: {
+            content: [{ type: "text", text: "Found" }],
+            structuredContent: { hits: 1 },
+            _meta: { page: 2 },
+          },
+        },
+      });
+      yield* takeEvent("turn.terminal");
+    }),
+  );
+
   it.effect("keeps native Vibe child updates and late results on one spawn item", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe();
@@ -2543,6 +2640,301 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         providerTurnId: providerTurn.id,
       });
     }),
+  );
+
+  const childSessionUpdate = (id: string, type: string) =>
+    notification("session/childSessionUpdated", {
+      childSession: {
+        id,
+        name: id,
+        status: { type, activeTurnId: type === "running" ? `${id}-turn` : null },
+      },
+    });
+  const spawnEntry = (id: string, turnId: string) => ({
+    id: `spawn-${id}`,
+    turnId,
+    type: "effect",
+    detail: { kind: "subagent", toolName: "agents.spawn", agentName: id, childSessionId: id },
+    state: { status: "completed" },
+  });
+
+  it.effect("opens a thread per Vibe subagent and stops one without the other", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      yield* vibe.notify("turn/started", { turn: nativeTurn("turn-1", "in_progress") });
+      const childThreadIds: ThreadId[] = [];
+      for (const id of ["one", "two"]) {
+        yield* vibe.send(childSessionUpdate(id, "running"));
+        // Vibe reuses entry ids across sessions, and can report a child before its spawn.
+        yield* vibe.send({
+          method: "history/entryAdded",
+          params: {
+            sessionId: id,
+            entry: assistantMessage("answer", `${id}-turn`, `From ${id}`, "in_progress"),
+          },
+        });
+        yield* vibe.notify("history/entryAdded", { entry: spawnEntry(id, "turn-1") });
+        const { appThread } = yield* vibe.takeEvent("app_thread.created");
+        childThreadIds.push(appThread.id);
+        expect(appThread.lineage).toMatchObject({
+          parentThreadId: vibe.threadId,
+          relationshipToParent: "subagent",
+        });
+        expect(
+          (yield* vibe.takeEvent("message.updated", (e) => e.message.threadId === appThread.id))
+            .message,
+        ).toMatchObject({ role: "assistant", text: `From ${id}`, streaming: true });
+        expect((yield* vibe.takeEvent("subagent.updated")).subagent.childThreadId).toBe(
+          appThread.id,
+        );
+      }
+      expect(new Set(childThreadIds).size).toBe(2);
+      yield* vibe.send({
+        method: "history/entryUpdated",
+        params: { sessionId: "one", ...appendText("answer", ", more") },
+      });
+      expect((yield* vibe.takeEvent("message.updated")).message).toMatchObject({
+        threadId: childThreadIds[0],
+        text: "From one, more",
+      });
+
+      const stopping = yield* vibe.runtime.stopSubagent!({
+        providerThread: vibe.providerThread,
+        nativeTaskId: "one",
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      expect(yield* vibe.takeRequest("turn/interrupt")).toEqual({
+        sessionId: "one",
+        expectedTurnId: "one-turn",
+      });
+      yield* vibe.send(childSessionUpdate("one", "idle"));
+      expect(yield* Fiber.join(stopping)).toMatchObject({ status: "cancelled" });
+      expect(
+        (yield* vibe.takeEvent("message.updated", (e) => !e.message.streaming)).message.threadId,
+      ).toBe(childThreadIds[0]);
+      expect((yield* vibe.takeEvent("node.updated")).node).toMatchObject({
+        threadId: childThreadIds[0],
+        status: "cancelled",
+      });
+      expect(vibe.seenRequests.filter((r) => r.method === "turn/interrupt")).toHaveLength(1);
+      yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+      yield* vibe.takeEvent("turn.terminal");
+      // Subagent two still runs, so neither idle time nor a network change may end the session.
+      expect(yield* vibe.runtime.hasPendingBackgroundWork!).toBe(true);
+      expect(yield* vibe.runtime.releaseOnNetworkChange!).toBe(false);
+    }),
+  );
+
+  it.effect.each(["finishes", "is stopped"] as const)(
+    "handles a Vibe subagent that %s after its parent turn",
+    (ending) =>
+      Effect.gen(function* () {
+        const offers =
+          yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+        const vibe = yield* openFakeVibe().pipe(
+          Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+            offer: (request) => Queue.offer(offers, request),
+            take: Effect.never,
+          }),
+        );
+        yield* vibe.runtime.startTurn(vibe.turnInput(1));
+        yield* vibe.notify("turn/started", { turn: nativeTurn("turn-1", "in_progress") });
+        yield* vibe.send(childSessionUpdate("one", "running"));
+        yield* vibe.notify("history/entryAdded", { entry: spawnEntry("one", "turn-1") });
+        yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+        const { providerTurnId } = yield* vibe.takeEvent("turn.terminal");
+        if (ending === "is stopped") {
+          yield* vibe.runtime.interruptTurn({
+            providerThread: vibe.providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          });
+          expect(yield* vibe.takeRequest("turn/interrupt")).toMatchObject({ sessionId: "one" });
+          yield* vibe.send(childSessionUpdate("one", "idle"));
+        }
+        yield* vibe.notify("history/entryAdded", {
+          entry: {
+            id: "result",
+            type: "agent_result",
+            childSessionId: "one",
+            outcome: ending === "finishes" ? "completed" : "cancelled",
+            output: "Found it",
+          },
+        });
+        yield* vibe.takeEvent("subagent.updated", (e) => e.subagent.result === "Found it");
+        if (ending === "is stopped") {
+          // The wake is offered right after the subagent update, before any later notification.
+          yield* vibe.send(childSessionUpdate("two", "running"));
+          yield* vibe.runtime.applyThreadTitle!({
+            providerThread: vibe.providerThread,
+            title: "Settled",
+          });
+          expect(yield* Queue.size(offers)).toBe(0);
+          return;
+        }
+        const wake = yield* Queue.take(offers);
+        expect(wake).toMatchObject({ threadId: vibe.threadId, delivery: "message_text" });
+        const isCurrent = wake.dispatchIfCurrent!(Effect.void).pipe(Effect.map(Option.isSome));
+        expect(yield* isCurrent).toBe(true);
+        // A new turn already carries the result.
+        yield* vibe.runtime.startTurn(vibe.turnInput(2));
+        expect(yield* isCurrent).toBe(false);
+      }),
+  );
+
+  it.effect("wakes the thread for a command the agent waits on, but not after a Stop", () =>
+    Effect.gen(function* () {
+      const offers =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const vibe = yield* openFakeVibe().pipe(
+        Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+          offer: (request) => Queue.offer(offers, request),
+          take: Effect.never,
+        }),
+      );
+      const { runtime, providerThread } = vibe;
+      let eventId = 0;
+      const report = (...processes: ReadonlyArray<readonly [string, string, number?]>) =>
+        vibe.notify("session/snapshot", {
+          eventId: ++eventId,
+          state: {
+            backgroundProcesses: processes.map(([processId, status, exitCode = null]) => ({
+              processId,
+              command: `run ${processId}`,
+              status,
+              exitCode,
+            })),
+          },
+        });
+      const listed = (count: number) =>
+        vibe.takeEvent(
+          "provider_thread.updated",
+          (event) => event.providerThread.pendingBackgroundTasks?.length === count,
+        );
+      const turn = Effect.fnUntraced(function* (ordinal: number) {
+        yield* runtime.startTurn(vibe.turnInput(ordinal));
+        expect(yield* runtime.releaseOnNetworkChange!).toBe(false);
+        yield* vibe.notify("turn/completed", { turn: { id: `turn-${ordinal}` } });
+        return (yield* vibe.takeEvent("turn.terminal")).providerTurnId;
+      });
+
+      yield* report(["server", "running"], ["tests", "running"]);
+      yield* listed(2);
+      expect(
+        yield* runtime.awaitBackgroundTasks!({
+          providerThread,
+          taskIds: ["tests", "gone"],
+          awaited: true,
+        }),
+      ).toEqual({ matched: ["tests"] });
+      expect((yield* listed(2)).providerThread.pendingBackgroundTasks).toEqual([
+        expect.not.objectContaining({ awaited: true }),
+        expect.objectContaining({ taskId: "tests", awaited: true }),
+      ]);
+      yield* turn(1);
+      expect(yield* runtime.hasPendingBackgroundWork!).toBe(true);
+      expect(yield* runtime.releaseOnNetworkChange!).toBe(false);
+      yield* report(["server", "completed", 0], ["tests", "running"]);
+      yield* report(["server", "completed", 0], ["tests", "completed", 1]);
+      const wake = yield* Queue.take(offers);
+      expect(wake).toMatchObject({
+        detail: expect.stringContaining("failed (exit 1): run tests"),
+        notification: { outcome: "failed" },
+      });
+      const isCurrent = wake.dispatchIfCurrent!(Effect.void).pipe(Effect.map(Option.isSome));
+      expect(yield* isCurrent).toBe(true);
+      const providerTurnId = yield* turn(2);
+      expect(yield* isCurrent).toBe(false);
+      expect(yield* runtime.releaseOnNetworkChange!).toBe(true);
+
+      yield* report(["build", "running"]);
+      yield* listed(1);
+      yield* runtime.awaitBackgroundTasks!({ providerThread, taskIds: ["build"], awaited: true });
+      yield* runtime.interruptTurn({ providerThread, providerTurnId, requestRuntimeRestart: true });
+      expect(yield* vibe.takeRequest("session/backgroundProcess/stop")).toMatchObject({
+        processId: "build",
+      });
+      // The command can still finish by itself before Vibe handles the stop.
+      yield* report(["build", "completed", 0]);
+      yield* listed(0);
+      yield* runtime.applyThreadTitle!({ providerThread, title: "Settled" });
+      expect(yield* Queue.size(offers)).toBe(0);
+
+      // The turn reads an end that another model call follows. One after its last reply needs a wake.
+      for (const [ordinal, readByTurn] of [
+        [3, true],
+        [4, false],
+      ] as const) {
+        const taskId = `late-${ordinal}`;
+        yield* report([taskId, "running"]);
+        yield* listed(1);
+        yield* runtime.awaitBackgroundTasks!({ providerThread, taskIds: [taskId], awaited: true });
+        yield* runtime.startTurn(vibe.turnInput(ordinal));
+        yield* report([taskId, "completed", 0]);
+        yield* listed(0);
+        if (readByTurn)
+          yield* vibe.notify("history/entryAdded", {
+            entry: assistantMessage(`reply-${ordinal}`, `turn-${ordinal}`, "Done", "in_progress"),
+          });
+        yield* vibe.notify("turn/completed", { turn: { id: `turn-${ordinal}` } });
+        yield* vibe.takeEvent("turn.terminal");
+        yield* runtime.applyThreadTitle!({ providerThread, title: `Turn ${ordinal}` });
+        expect(yield* Queue.size(offers)).toBe(readByTurn ? 0 : 1);
+      }
+    }),
+  );
+
+  it.effect.each([true, false])(
+    "applies a stricter mode while Vibe works, or ends the session (confirmed: %s)",
+    (confirmed) =>
+      Effect.gen(function* () {
+        let confirms = confirmed;
+        const vibe = yield* openFakeVibe((method, params) =>
+          method !== "session/approvalPolicy/update"
+            ? undefined
+            : confirms
+              ? {
+                  result: {
+                    runtime: {
+                      bypassToolPermissions: false,
+                      activeApprovalPolicy: { name: params["approvalPolicy"] },
+                    },
+                  },
+                }
+              : { error: { code: "method_not_found", message: "Unknown method" } },
+        );
+        yield* vibe.runtime.startTurn(vibe.turnInput(1));
+        const ended = yield* Effect.forkChild(Effect.exit(Stream.runDrain(vibe.runtime.events)), {
+          startImmediately: true,
+        });
+        yield* vibe.runtime.applyRuntimeMode!({
+          providerThread: vibe.providerThread,
+          runtimeMode: "approval-required",
+        });
+        expect(yield* vibe.takeRequest("session/approvalPolicy/update")).toEqual({
+          sessionId: "native-session",
+          approvalPolicy: "ask",
+        });
+        if (confirmed) {
+          // An unconfirmed looser mode only leaves Vibe asking, so the work goes on.
+          confirms = false;
+          yield* vibe.runtime.applyRuntimeMode!({
+            providerThread: vibe.providerThread,
+            runtimeMode: "full-access",
+          });
+          expect(yield* vibe.takeRequest("session/approvalPolicy/update")).toMatchObject({
+            approvalPolicy: "auto-approve",
+          });
+          expect(ended.pollUnsafe()).toBeUndefined();
+          // The next turn reopens the session, which applies the mode or explains the refusal.
+          yield* vibe.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+          yield* vibe.takeEvent("turn.terminal");
+          yield* vibe.runtime.startTurn(vibe.turnInput(2));
+          expect(yield* vibe.takeRequest("session/resume")).toMatchObject({
+            agentConfig: { autoApprove: true },
+          });
+        } else expect((yield* Fiber.join(ended))._tag).toBe("Failure");
+      }),
   );
 
   it.effect("matches same-name Vibe children by path and ignores stale snapshots", () =>
@@ -3021,6 +3413,120 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("applies the user's T3 tools, and a change once nothing would be interrupted", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const header = { name: "Authorization", value: "Bearer key", sensitive: true };
+      const url = "https://docs.example/mcp";
+      let tools: McpProviderSessionTools = {
+        servers: [
+          { name: "docs", transport: { type: "http", url, headers: [header] } },
+          {
+            name: "files",
+            transport: {
+              type: "stdio",
+              command: "files-mcp",
+              args: ["--root"],
+              env: [{ name: "TOKEN", value: "t", sensitive: true }],
+            },
+          },
+          // Vibe would refuse the whole session over this one.
+          {
+            name: "broken",
+            transport: { type: "http", url, headers: [{ ...header, name: "X Key" }] },
+          },
+        ],
+        disabledSkills: ["grill-me"],
+        disabledAgentMcpServers: ["linear"],
+        fingerprint: "one",
+      };
+      const session = (): McpProviderSessionConfig => ({
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("vibe-thread"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("vibe"),
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        tools,
+        refreshGatewayTools: () => Effect.sync(session).pipe(Effect.tap(mcpSessions.set)),
+      });
+      yield* mcpSessions.set(session());
+      const vibe = yield* openFakeVibe();
+      const { environments, notify, runtime, seenRequests, takeEvent, takeRequest } = vibe;
+      const t3Code = {
+        transport: "streamable-http",
+        name: "t3-code",
+        url: "http://127.0.0.1/mcp",
+        headers: { Authorization: "Bearer test" },
+      };
+      expect(yield* takeRequest("session/start")).toMatchObject({
+        agentConfig: {
+          mcpServers: [
+            t3Code,
+            {
+              transport: "streamable-http",
+              name: "docs",
+              url,
+              headers: { Authorization: "Bearer key" },
+            },
+            {
+              transport: "stdio",
+              name: "files",
+              command: "files-mcp",
+              args: ["--root"],
+              env: { TOKEN: "t" },
+            },
+          ],
+        },
+      });
+      expect(environments[0]).toMatchObject({
+        VIBE_DISABLED_SKILLS: '["grill-me"]',
+        VIBE_MCP_SERVERS: JSON.stringify([
+          { name: "linear", transport: "stdio", command: "disabled", disabled: true },
+        ]),
+      });
+
+      /** Runs a turn that leaves its subagent and its background command in these states. */
+      const run = Effect.fnUntraced(function* (ordinal: number, child: string, command: string) {
+        yield* runtime.startTurn(vibe.turnInput(ordinal));
+        yield* takeRequest("turn/start");
+        yield* notify("session/childSessionUpdated", {
+          childSession: { id: "child", parentSessionId: "native-session", status: { type: child } },
+        });
+        yield* notify("session/snapshot", {
+          eventId: ordinal,
+          state: { backgroundProcesses: [{ processId: "dev", command: "dev", status: command }] },
+        });
+        yield* notify("turn/completed", { turn: { id: `turn-${ordinal}`, status: "completed" } });
+        yield* takeEvent("turn.terminal");
+      });
+      yield* run(1, "running", "completed");
+      tools = { servers: [], disabledSkills: [], fingerprint: "two" };
+      yield* run(2, "closed", "running");
+      // Every way to restart Vibe would end the command, so the ones the user asked for say so.
+      const turnInput = vibe.turnInput(3);
+      for (const refused of [
+        { ...turnInput, runtimePolicy: { ...turnInput.runtimePolicy, interactionMode: "plan" } },
+        { ...turnInput, message: { ...turnInput.message, text: "/goal ship it" } },
+      ] as const) {
+        const error = yield* Effect.flip(runtime.startTurn(refused));
+        expect(JSON.stringify(error)).toContain("press Stop");
+      }
+      yield* run(3, "closed", "completed");
+      expect(environments).toHaveLength(1);
+      yield* run(4, "closed", "completed");
+      expect(environments).toHaveLength(2);
+      expect(environments[1]).not.toHaveProperty("VIBE_DISABLED_SKILLS");
+      expect(seenRequests.findLast(({ method }) => method === "session/resume")?.params).toEqual(
+        expect.objectContaining({
+          sessionId: "native-session",
+          agentConfig: expect.objectContaining({ mcpServers: [t3Code] }),
+        }),
+      );
+    }),
+  );
+
   it.effect("starts one turn at a time with its own selection and rejects stale controls", () =>
     Effect.gen(function* () {
       let modelWrites = 0;
@@ -3239,6 +3745,67 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       expect(nextStart["message"]).toMatchObject([
         { type: "text", text: expect.stringContaining("<pull_request_linking>") },
         { type: "image" },
+      ]);
+    }),
+  );
+
+  it.effect("settles a steer once Vibe reads it and resends one it never read", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      const start = Effect.fnUntraced(function* (ordinal: number, messageId?: MessageId) {
+        const input = vibe.turnInput(ordinal);
+        yield* vibe.runtime.startTurn(
+          messageId ? { ...input, message: { ...input.message, messageId } } : input,
+        );
+        const { providerTurn } = yield* vibe.takeEvent("provider_turn.updated");
+        const steer = (id: string) =>
+          vibe.runtime.steerTurn({
+            threadId: vibe.threadId,
+            runId: input.runId,
+            providerThread: vibe.providerThread,
+            providerTurnId: providerTurn.id,
+            message: { ...input.message, messageId: MessageId.make(id) },
+          });
+        const report = (method: string, inputEntryId: string) =>
+          vibe.notify(method, { turn: { id: `turn-${ordinal}`, inputEntryId } });
+        return { steer, report };
+      });
+      const settledUntilTerminal = Effect.gen(function* () {
+        const settled: unknown[] = [];
+        while (true) {
+          const event = yield* vibe.takeNextEvent;
+          if (event.type === "steer.updated")
+            settled.push([event.messageId, event.status, event.atPromptStart]);
+          if (event.type === "turn.terminal") return settled;
+        }
+      });
+
+      const first = yield* start(1);
+      yield* first.steer("one");
+      yield* first.steer("two");
+      yield* first.steer("three");
+      yield* first.report("turn/started", "message-1");
+      // Vibe names only the latest of the steers it read together.
+      yield* first.report("turn/started", "two");
+      yield* first.report("turn/completed", "two");
+      expect(yield* settledUntilTerminal).toEqual([
+        ["one", "completed", true],
+        ["two", "completed", true],
+        ["three", "completed", undefined],
+      ]);
+
+      const second = yield* start(2);
+      yield* second.steer("unread");
+      yield* second.report("turn/interrupted", "message-2");
+      expect(yield* settledUntilTerminal).toEqual([]);
+
+      // Vibe refuses a prompt that reuses the id of a steer it still holds.
+      yield* start(3, MessageId.make("unread"));
+      const prompts = vibe.seenRequests.filter(({ method }) => method === "turn/start");
+      expect(prompts.map(({ params }) => params["clientUserMessageId"])).toEqual([
+        "message-1",
+        "message-2",
+        undefined,
       ]);
     }),
   );
@@ -3839,6 +4406,136 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         status: "interrupted",
       });
       expect(vibe.seenRequests.some((request) => request.method === "turn/interrupt")).toBe(false);
+    }),
+  );
+
+  it.effect("signs a Vibe MCP server in and connects it once the turn ends", () =>
+    Effect.gen(function* () {
+      const listener = yield* NodeHttpServer.make(() => NodeHttp.createServer(), {
+        host: "127.0.0.1",
+        port: 0,
+      });
+      const port = listener.address._tag === "UnixPathAddress" ? 0 : listener.address.port;
+      const callback = `http://127.0.0.1:${port}/callback`;
+      const authorizationUrl = `https://linear.example/authorize?${new URLSearchParams({
+        redirect_uri: callback,
+        state: "s1",
+      })}`;
+      let turnRunning = true;
+      let connected = false;
+      const turnConflict = {
+        error: {
+          code: "conflict",
+          message: "A turn is running.",
+          data: { harnessCode: "turn_conflict" },
+        },
+      };
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const headers = [{ name: "authorization", value: "Bearer key", sensitive: true }];
+      const url = "https://logs.example/mcp";
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("vibe-thread"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("vibe"),
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        tools: {
+          servers: [
+            { name: "logs", transport: { type: "http", url, headers: [] } },
+            { name: "keyed", transport: { type: "http", url, headers } },
+          ],
+          disabledSkills: [],
+          fingerprint: "one",
+        },
+      });
+      const vibe = yield* openFakeVibe((method) => {
+        if (method === "mcp/read") {
+          const source = (name: string, status: string) => ({ name, kind: "server", status });
+          return {
+            result: {
+              mcp: {
+                sources: [
+                  source("linear", connected ? "connected" : "needs_auth"),
+                  source("static-key", "needs_auth"),
+                  source("logs", "unavailable"),
+                  source("keyed", "unavailable"),
+                ],
+                discoveryErrors: {
+                  logs: "authentication was rejected",
+                  keyed: "authentication was rejected",
+                },
+              },
+            },
+          };
+        }
+        if (method === "config/effective/read") {
+          return {
+            result: {
+              config: {
+                mcp_servers: [
+                  { name: "linear", auth: { type: "oauth" } },
+                  { name: "static-key", auth: { type: "static" } },
+                ],
+              },
+            },
+          };
+        }
+        if (method === "mcp/login") {
+          return {
+            noReply: true,
+            notifications: [
+              { method: "mcp/authUrl", params: { name: "linear", url: authorizationUrl } },
+            ],
+          };
+        }
+        if (method === "mcp/refresh") {
+          if (turnRunning) return turnConflict;
+          connected = true;
+        }
+        return undefined;
+      });
+      const received: string[] = [];
+      // Vibe answers the login only after its callback page was opened.
+      yield* listener.serve(
+        Effect.gen(function* () {
+          received.push((yield* HttpServerRequest.HttpServerRequest).url);
+          yield* vibe.send({ id: vibe.requestIds.get("mcp/login"), ...turnConflict });
+          return HttpServerResponse.empty();
+        }),
+      );
+      const notices = (count: number) =>
+        sessions.startupFailureChanges.pipe(
+          Stream.filter((failures) => failures.length === count),
+          Stream.runHead,
+          Effect.map((failures) => Option.getOrThrow(failures)),
+        );
+      const signIn = { threadId: vibe.threadId, providerThreadId: vibe.providerThread.id };
+      // T3 signs its own server in. A rejected key needs another key instead.
+      expect(yield* notices(2)).toMatchObject([
+        { name: "logs", definedBy: "settings", signIn },
+        { name: "linear", definedBy: "agent", signIn },
+      ]);
+
+      const mcpSignIn = vibe.runtime.mcpSignIn!;
+      const input = { providerThread: vibe.providerThread, server: "linear" };
+      expect(yield* mcpSignIn.start(input)).toEqual({ authorizationUrl });
+      expect(yield* mcpSignIn.start(input)).toEqual({ authorizationUrl });
+      expect(vibe.seenRequests.filter(({ method }) => method === "mcp/login")).toHaveLength(1);
+
+      yield* Effect.flip(
+        mcpSignIn.complete({ ...input, callbackUrl: `${callback}?code=c1&state=forged` }),
+      );
+      expect(received).toEqual([]);
+      yield* mcpSignIn.complete({ ...input, callbackUrl: `${callback}?code=c1&state=s1` });
+      expect(received).toEqual(["/callback?code=c1&state=s1"]);
+
+      yield* vibe.takeRequest("mcp/refresh");
+      turnRunning = false;
+      yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+      expect(yield* notices(1)).toMatchObject([{ name: "logs" }]);
+      expect(yield* mcpSignIn.start(input)).toEqual({ authorizationUrl: null });
     }),
   );
 

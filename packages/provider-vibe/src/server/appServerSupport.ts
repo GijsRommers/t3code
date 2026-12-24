@@ -1,4 +1,3 @@
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/attachmentPrompt";
 import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -12,7 +11,10 @@ import {
   vibeModelEnvironmentVariableKey,
   type VibeSettings,
 } from "../settings.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import { vibeApprovalResult, vibeCallback, vibeQuestionResult } from "./callbacks.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 import * as Deferred from "effect/Deferred";
@@ -253,22 +255,6 @@ export function applyVibeHistoryPatch(
   return result;
 }
 
-/** T3's per-thread MCP endpoint as a Vibe session MCP server, so Vibe agents get T3's tools. */
-export function vibeMcpServers(
-  session: Pick<McpProviderSessionConfig, "endpoint" | "authorizationHeader"> | undefined,
-) {
-  return session === undefined
-    ? []
-    : [
-        {
-          transport: "streamable-http" as const,
-          name: "t3-code",
-          url: session.endpoint,
-          headers: { Authorization: session.authorizationHeader },
-        },
-      ];
-}
-
 const T3_PROMPT_ENVELOPE =
   /^<t3_code_orchestration_instructions>[\s\S]*?<\/t3_code_orchestration_instructions>\n\n<user_request>\n([\s\S]*)\n<\/user_request>$/;
 
@@ -352,7 +338,7 @@ export const resolveVibeInstanceEnvironment: typeof mergeProviderInstanceEnviron
         .filter(([name]) => name.toUpperCase() !== "MISTRAL_API_KEY")
         .map(([name, value]) => [vibeModelEnvironmentVariableKey(name), value]),
     ),
-  );
+  ).pipe(Effect.flatMap((merged) => withVendorCliInstallPath(merged)));
 
 export function buildVibeEnvironment(
   settings: VibeAppServerSettings | null | undefined,
@@ -475,6 +461,28 @@ export function vibeAgentForRuntimeMode(runtimeMode: RuntimeMode): {
     case "full-access":
       return { agent: "accept-edits", autoApprove: true };
   }
+}
+
+/** Why a Vibe runtime reply does not prove the permission mode T3 asked for. */
+export function vibePermissionProblem(
+  agent: ReturnType<typeof vibeAgentForRuntimeMode>,
+  response: unknown,
+): VibeFullAccessUnavailableError | VibeModeUnavailableError | undefined {
+  const runtime = asRecord(asRecord(response)?.["runtime"]);
+  const bypasses = runtime?.["bypassToolPermissions"];
+  const policy = asRecord(runtime?.["activeApprovalPolicy"])?.["name"];
+  if (agent.autoApprove)
+    return bypasses === true ? undefined : new VibeFullAccessUnavailableError();
+  if (bypasses === true)
+    return new VibeModeUnavailableError({
+      detail:
+        "Your Vibe settings skip all approvals. Turn off bypass_tool_permissions in Vibe, or choose Full access.",
+    });
+  return bypasses === false && (policy === undefined || policy === agent.agent)
+    ? undefined
+    : new VibeModeUnavailableError({
+        detail: "Vibe did not confirm the permission mode. Try again.",
+      });
 }
 
 interface VibeAppServerSpawnInput {

@@ -13,8 +13,9 @@ export const VibeProviderCapabilities = {
     canCreateEmptyThread: true,
     canReadThreadSnapshot: true,
     canRollbackThread: true,
-    canForkThread: false,
-    canForkFromTurn: false,
+    canForkThread: true,
+    canForkFromTurn: true,
+    canForkWhileSourceRunning: true,
     canForkFromSubagentThread: false,
     exposesNativeThreadId: true,
   },
@@ -94,4 +95,15 @@ export const VibeProviderCapabilities = {
     nativeRequestIds: "weak",
   },
   runtimePolicy: { enforcement: "native" },
+} as const satisfies OrchestrationV2ProviderCapabilities;
+
+/** Installs without a usable `session/fork` fork through T3's context handoff. */
+export const VibeHandoffForkCapabilities = {
+  ...VibeProviderCapabilities,
+  threads: {
+    ...VibeProviderCapabilities.threads,
+    canForkThread: false,
+    canForkFromTurn: false,
+    canForkWhileSourceRunning: false,
+  },
 } as const satisfies OrchestrationV2ProviderCapabilities;

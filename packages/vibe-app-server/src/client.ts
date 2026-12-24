@@ -126,6 +126,8 @@ const SessionStateResult = Schema.Struct({
   state: PublicSessionState,
 });
 
+const SessionForkResult = Schema.Struct({ state: Schema.Struct({ session: PublicSession }) });
+
 const PageResult = Schema.Struct({
   items: Schema.Array(Schema.Unknown),
   nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
@@ -433,6 +435,14 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
     sessionReadyWait: (sessionId: string) => request("session/ready/wait", { sessionId }),
     sessionDelete: (sessionId: string) => request("session/delete", { sessionId }),
     sessionStop: (input: { sessionId: string }) => request("session/stop", input),
+    /**
+     * Forks without attaching, so the connection keeps its own session. Vibe accepts `afterTurnId`
+     * too but ignores it; only `entryId`, a user message, moves the cut.
+     */
+    sessionFork: (input: { sourceSessionId: string; entryId?: string }) =>
+      typed("session/fork", SessionForkResult, { ...input, attach: false, historyLimit: 1 }),
+    sessionRelocate: (input: { sessionId: string; cwd: string }) =>
+      typed("session/relocate", SessionForkResult, input),
     sessionSuggestPrompt: (input: { sessionId: string }) =>
       typed("session/suggestPrompt", SuggestPromptResult, input),
     sessionCompact: (input: { sessionId: string; extraInstructions?: string | undefined }) =>

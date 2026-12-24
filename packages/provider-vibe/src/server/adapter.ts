@@ -99,7 +99,7 @@ import {
   sameGoal,
   matchesGoalCallback,
 } from "./goals.ts";
-import { VibeProviderCapabilities } from "./capabilities.ts";
+import { VibeHandoffForkCapabilities, VibeProviderCapabilities } from "./capabilities.ts";
 import { vibeEffectSettled, vibeHistoryTurnItem } from "./historyItems.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";
 
@@ -391,6 +391,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
   const path = yield* Path.Path;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
 
+  // Vibe refuses to fork a session another process holds, so the holder has to do it.
+  const openConnections = new Set<VibeConnection>();
+  // Optimistic until a process reports its version; a refused fork falls back to a handoff.
+  let nativeFork: { readonly version?: string; readonly supported: boolean } = { supported: true };
+  const capabilities = () =>
+    nativeFork.supported ? VibeProviderCapabilities : VibeHandoffForkCapabilities;
+
   const openSession = Effect.fn("VibeAdapter.openSession")(function* (
     input: ProviderAdapter.ProviderAdapterOpenSessionInput,
   ) {
@@ -408,7 +415,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const termination = yield* Deferred.make<never, ProviderAdapter.ProviderAdapterProtocolError>();
 
     const spawnClient = Effect.fn("VibeAdapter.spawnClient")(function* (interactive = false) {
-      const { client, registeredClientHooks, protocolVersion } = yield* spawnVibeAppServer({
+      const spawned = yield* spawnVibeAppServer({
         settings: options.settings,
         cwd,
         environment,
@@ -425,6 +432,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         Effect.mapError(protocolError),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
+      const { client, registeredClientHooks, protocolVersion } = spawned;
       if (
         interactive &&
         (protocolVersion !== 1 ||
@@ -434,6 +442,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           "Vibe did not register the required goal hooks. Update Vibe and try again.",
         );
       }
+      const { version } = spawned.serverInfo;
+      if (nativeFork.version !== version)
+        nativeFork = { version, supported: protocolVersion === 1 };
       return { client, canInspectStoredSession: protocolVersion === 1 };
     });
 
@@ -2144,6 +2155,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         unreconciledSessionId: undefined,
         fileToolCwd: undefined,
       };
+      openConnections.add(connection);
+      yield* Scope.addFinalizer(
+        scope,
+        Effect.sync(() => openConnections.delete(connection)),
+      );
       const acceptsEvents = () =>
         !connection.closing &&
         (connection.attachedSessionId !== undefined || state.adoptingThread !== undefined);
@@ -4051,11 +4067,22 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                   nonEmpty(entry["turnId"]) === targetTurnId && nonEmpty(entry["role"]) === "user",
               );
         if (targetTurnId !== undefined && targetIndex < 0) return yield* rollbackError();
+        // A fork starts after the conversation it inherited, whose entries may have no turn id.
+        const ownTurnIds =
+          target.type === "thread_start" && rollbackInput.providerThread.forkedFrom !== null
+            ? new Set(rollbackInput.providerThreadTurns.map((turn) => turn.nativeTurnRef?.nativeId))
+            : undefined;
+        const isOwnEntry = (entry: Record<string, unknown>) => {
+          if (ownTurnIds === undefined) return true;
+          const turnId = nonEmpty(entry["turnId"]);
+          return turnId !== undefined && ownTurnIds.has(turnId);
+        };
         // Native rewind drops its anchor. At thread start the first user input is the anchor.
         const nextInput = historyEntries.findIndex(
           (entry, index) =>
             index > targetIndex &&
             nonEmpty(entry["role"]) === "user" &&
+            isOwnEntry(entry) &&
             (targetTurnId === undefined || nonEmpty(entry["turnId"]) !== targetTurnId),
         );
         const anchor = nextInput < 0 ? historyEntries.length : nextInput;
@@ -4063,7 +4090,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           target.type === "thread_start" &&
           nextInput < 0 &&
           historyEntries.some(
-            (entry) => entry["type"] !== "checkpoint" && nonEmpty(entry["role"]) !== "system",
+            (entry) =>
+              isOwnEntry(entry) &&
+              entry["type"] !== "checkpoint" &&
+              nonEmpty(entry["role"]) !== "system",
           )
         ) {
           return yield* rollbackError();
@@ -4180,14 +4210,155 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return yield* buildThreadSnapshot(rollbackInput.providerThread, retainedHistory);
       }, turnInputLock.withPermits(1));
 
-    const forkThread: ProviderAdapter.ProviderAdapterSessionRuntime["forkThread"] = (forkInput) =>
-      Effect.fail(
-        new ProviderAdapter.ProviderAdapterForkThreadError({
-          driver: VIBE_PROVIDER,
-          providerThreadId: forkInput.sourceProviderThread.id,
-          cause: "Vibe forks go through T3's context handoff.",
-        }),
-      );
+    const forkNativeSession = Effect.fn("VibeAdapter.forkNativeSession")(function* (
+      client: VibeClient,
+      sourceSessionId: string,
+      nativeTurnId: string | undefined,
+    ) {
+      let entryId: string | undefined;
+      if (nativeTurnId !== undefined) {
+        const history = yield* readAllHistoryEntries(sourceSessionId, client);
+        const lastTurnId = history.map((entry) => nonEmpty(entry["turnId"])).findLast(Boolean);
+        if (lastTurnId !== nativeTurnId) {
+          // Vibe copies up to the next user message, so a steered turn ends at its last one.
+          entryId = nonEmpty(
+            history.findLast(
+              (entry) =>
+                entry["turnId"] === nativeTurnId &&
+                entry["type"] === "message" &&
+                entry["role"] === "user" &&
+                asRecord(entry["outcome"])?.["type"] !== "discarded",
+            )?.["id"],
+          );
+          if (entryId === undefined)
+            return yield* adapterError("Vibe history no longer contains the turn to fork from.");
+        }
+      }
+      const forked = yield* client
+        .sessionFork({ sourceSessionId, ...(entryId === undefined ? {} : { entryId }) })
+        .pipe(
+          Effect.timeout("30 seconds"),
+          Effect.tapError((cause) =>
+            Effect.sync(() => {
+              if (cause._tag !== "VibeAppServerRequestError") return;
+              // `harnessCode` marks a refusal of this one fork, not of the request's shape.
+              const refusal = asRecord(asRecord(cause.cause)?.["data"])?.["harnessCode"];
+              if (
+                cause.code === "method_not_found" ||
+                (cause.code === "invalid_params" && refusal === undefined)
+              )
+                nativeFork = { ...nativeFork, supported: false };
+            }),
+          ),
+          Effect.mapError(protocolError),
+        );
+      const { session } = forked.state;
+      if (session.id === sourceSessionId)
+        return yield* adapterError("Vibe returned the source session instead of a fork.");
+      return session;
+    });
+
+    const forkThread: ProviderAdapter.ProviderAdapterSessionRuntime["forkThread"] = Effect.fn(
+      "VibeAdapter.forkThread",
+    )(
+      function* (forkInput) {
+        if (chain || state.activeTurn || state.startingRun)
+          return yield* adapterError("Cannot fork into a Vibe session with a running turn.");
+        const source = forkInput.sourceProviderThread;
+        const sourceSessionId = source.nativeThreadRef?.nativeId;
+        if (!sourceSessionId) return yield* adapterError("The fork source has no Vibe session.");
+        const sourceTurn = forkInput.sourceProviderTurns?.find(
+          (turn) => turn.id === forkInput.providerTurnId && turn.providerThreadId === source.id,
+        );
+        const nativeTurnId = sourceTurn?.nativeTurnRef?.nativeId ?? undefined;
+        if (
+          forkInput.providerTurnId !== undefined &&
+          (nativeTurnId === undefined || sourceTurn?.status === "running")
+        )
+          return yield* adapterError("The turn to fork from has no finished Vibe turn.");
+        if (connection.closing) yield* replaceConnection();
+        const holder =
+          [...openConnections].find(
+            (open) => !open.closing && open.attachedSessionId === sourceSessionId,
+          ) ?? connection;
+        if (!nativeFork.supported)
+          return yield* adapterError("This Vibe version cannot fork sessions.");
+
+        const runtimePolicy = forkInput.runtimePolicy ?? input.runtimePolicy;
+        const targetCwd = yield* fileSystem
+          .realPath(runtimePolicy.cwd ?? cwd)
+          .pipe(Effect.mapError(protocolError));
+        const inTargetCwd = (sessionCwd: string | null | undefined) =>
+          sessionCwd == null
+            ? Effect.succeed(false)
+            : fileSystem.realPath(sessionCwd).pipe(
+                Effect.map((real) => real === targetCwd),
+                Effect.orElseSucceed(() => false),
+              );
+        const forked = yield* forkNativeSession(holder.client, sourceSessionId, nativeTurnId);
+        return yield* Effect.gen(function* () {
+          // Vibe pins a fork to its source's folder, whatever `cwd` the fork or resume asks for.
+          if (!(yield* inTargetCwd(forked.cwd))) {
+            const moved = yield* holder.client
+              .sessionRelocate({ sessionId: forked.id, cwd: targetCwd })
+              .pipe(Effect.timeout("30 seconds"), Effect.mapError(protocolError));
+            if (!(yield* inTargetCwd(moved.state.session.cwd)))
+              return yield* adapterError("Vibe did not move the fork to its checkout.");
+          }
+          const now = yield* DateTime.now;
+          return yield* adoptThread({
+            threadId: forkInput.targetThreadId,
+            modelSelection: forkInput.modelSelection ?? input.modelSelection,
+            runtimePolicy,
+            existingProviderThread: {
+              id: idAllocator.derive.providerThread({
+                driver: VIBE_PROVIDER,
+                providerInstanceId: options.instanceId,
+                nativeThreadId: forked.id,
+              }),
+              driver: VIBE_PROVIDER,
+              providerInstanceId: options.instanceId,
+              providerSessionId,
+              appThreadId: forkInput.targetThreadId,
+              ownerNodeId: forkInput.ownerNodeId ?? null,
+              nativeThreadRef: nativeRef(forked.id),
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+              handoffIds: [],
+              forkedFrom: {
+                providerThreadId: source.id,
+                ...(forkInput.providerTurnId === undefined
+                  ? {}
+                  : { providerTurnId: forkInput.providerTurnId }),
+              },
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+        }).pipe(
+          // A retry or handoff starts another session, so do not leave this one in Vibe's list.
+          Effect.onError(() =>
+            holder.client
+              .sessionDelete(forked.id)
+              .pipe(Effect.timeoutOption("5 seconds"), Effect.ignore),
+          ),
+        );
+      },
+      (effect, forkInput) =>
+        effect.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterForkThreadError({
+                driver: VIBE_PROVIDER,
+                providerThreadId: forkInput.sourceProviderThread.id,
+                cause,
+              }),
+          ),
+          turnInputLock.withPermits(1),
+        ),
+    );
 
     const applyThreadTitle: ProviderAdapter.ProviderAdapterSessionRuntime["applyThreadTitle"] =
       Effect.fn("VibeAdapter.applyThreadTitle")(function* ({ providerThread, title }) {
@@ -4202,7 +4373,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       instanceId: options.instanceId,
       driver: VIBE_PROVIDER,
       providerSessionId,
-      providerSession,
+      providerSession: { ...providerSession, capabilities: capabilities() },
       // Fail the event stream when the app-server process dies so pumps don't wait forever.
       events: Stream.merge(
         // The JSON-RPC reader delivers both terminal notifications and account/read replies.
@@ -4269,7 +4440,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     instanceId: options.instanceId,
     driver: VIBE_PROVIDER,
     getCapabilities: Effect.fn("VibeAdapter.getCapabilities")(function () {
-      return Effect.succeed(VibeProviderCapabilities);
+      return Effect.succeed(capabilities());
     }),
     planSelectionTransition: Effect.fn("VibeAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());

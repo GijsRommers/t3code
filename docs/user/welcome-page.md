@@ -33,11 +33,12 @@ Select **Set up** to scan the QR code for iOS or Android, then sign in to T3 Con
 
 ## Projects and conversation import
 
-T3 Code scans directories used by Claude Code, Codex, and Pi (turn on Pi under **Add more agents** to include Pi sessions).
+T3 Code scans sessions from Claude Code, Codex, Pi, and Mistral Vibe (turn on Pi or Mistral Vibe under **Add more agents** to include their sessions).
 
 - Git repositories active in the last 30 days with at least three conversations are pre-selected (excluding already-added projects). Use **Review all** to customize the selection.
 - Your home directory, the system temporary directory, and `Downloads` are never offered on their own. Add one as a project first, for example `t3 project add ~`, and it appears in **Review all** with its conversations.
 - Codex chats kept in its scratch folder count toward their Codex project.
+- Mistral Vibe must be installed for its sessions to appear. Archived Vibe sessions and Vibe chats without a project are left out.
 - Conversations active in the last 30 days are imported so you can continue them in T3 Code.
 
 ### Import limits

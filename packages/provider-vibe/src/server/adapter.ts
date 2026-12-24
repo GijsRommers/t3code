@@ -2745,24 +2745,36 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           );
         }
       }
-      if (agent.autoApprove) {
-        const effectiveRuntime = yield* attached.client
+      if (!planning) {
+        // Vibe's own settings can overrule the mode asked for, so T3 must not show it unconfirmed.
+        const response = yield* attached.client
           .request("runtime/read", { sessionId: nativeThreadId })
-          .pipe(Effect.timeoutOption("2 seconds"), Effect.orElseSucceed(Option.none));
-        const runtime = asRecord(asRecord(Option.getOrUndefined(effectiveRuntime))?.["runtime"]);
-        if (runtime?.["bypassToolPermissions"] !== true) {
-          const denied = new VibeFullAccessUnavailableError();
-          const providerThread = ensureInput.existingProviderThread;
-          // A fresh native session gets no more access, so a resume fails with the error that
-          // callers never answer by replacing the session.
-          return yield* nativeId === undefined || providerThread === undefined
-            ? protocolError(denied)
-            : new ProviderAdapter.ProviderAdapterThreadInUseError({
-                driver: VIBE_PROVIDER,
-                providerThreadId: providerThread.id,
-                detail: denied.message,
-                cause: denied,
-              });
+          .pipe(Effect.timeoutOption("5 seconds"), Effect.orElseSucceed(Option.none));
+        const effective = asRecord(asRecord(Option.getOrUndefined(response))?.["runtime"]);
+        const bypasses = effective?.["bypassToolPermissions"];
+        const policy = asRecord(effective?.["activeApprovalPolicy"])?.["name"];
+        if (agent.autoApprove && bypasses !== true) {
+          return yield* keepsNativeThread(ensureInput, new VibeFullAccessUnavailableError());
+        }
+        if (!agent.autoApprove && bypasses === true) {
+          return yield* keepsNativeThread(
+            ensureInput,
+            new VibeModeUnavailableError({
+              detail:
+                "Your Vibe settings skip all approvals. Turn off bypass_tool_permissions in Vibe, or choose Full access.",
+            }),
+          );
+        }
+        if (
+          !agent.autoApprove &&
+          (bypasses !== false || (policy !== undefined && policy !== agent.agent))
+        ) {
+          return yield* keepsNativeThread(
+            ensureInput,
+            new VibeModeUnavailableError({
+              detail: "Vibe did not confirm the permission mode. Try again.",
+            }),
+          );
         }
       }
       const reportedCwd = started.state.session.cwd;

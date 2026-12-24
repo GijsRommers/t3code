@@ -54,6 +54,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   }
   if (method === "session/resume") phase = "second";
+  if (method === "runtime/read") {
+    // Not in the recording; the scenario runs without full access.
+    reply({ runtime: { bypassToolPermissions: false } });
+    continue;
+  }
   const records = fixture.filter((record) => record.phase === phase && record.method === method);
   if (records.length === 0) reply({});
   for (const record of records) {

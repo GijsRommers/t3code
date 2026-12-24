@@ -154,6 +154,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
   const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
   let processCount = 0;
   let turnCount = 0;
+  let agentConfig: { agent?: string; autoApprove?: boolean } = {};
   const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
@@ -190,6 +191,9 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
               seenRequests.push({ method, params, process });
+              if (method === "session/start" || method === "session/resume") {
+                agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
+              }
               yield* Queue.offer(requests, { method, params });
               const custom = reply(method, params);
               if (custom !== undefined) {
@@ -206,7 +210,11 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               let result: unknown = {};
               if (method === "initialize")
                 result = { serverInfo: { name: "vibe-app-server", version: "3.1.0" } };
-              if (method === "runtime/read") result = { runtime: { bypassToolPermissions: true } };
+              if (method === "runtime/read") {
+                const bypassToolPermissions = agentConfig.autoApprove === true;
+                const name = bypassToolPermissions ? "auto-approve" : agentConfig.agent;
+                result = { runtime: { bypassToolPermissions, activeApprovalPolicy: { name } } };
+              }
               if (method === "session/start" || method === "session/resume") {
                 const agentConfig = params["agentConfig"] as { cwd?: string } | undefined;
                 result = { state: { session: { id: "native-session", cwd: agentConfig?.cwd } } };
@@ -2910,6 +2918,32 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         expect(millis(completed.startedAt)).toBe(millis(started.providerTurn.startedAt));
         expect(millis(completed.completedAt)).toBe(completedAt);
       }),
+  );
+
+  it.effect("refuses a mode that Vibe's own settings overrule and keeps the conversation", () =>
+    Effect.gen(function* () {
+      let overruled = false;
+      const vibe = yield* openFakeVibe((method) =>
+        method === "runtime/read" && overruled
+          ? {
+              result: {
+                runtime: { bypassToolPermissions: true, activeApprovalPolicy: { name: "ask" } },
+              },
+            }
+          : undefined,
+      );
+      const { providerThread } = vibe;
+      const runtimePolicy = { ...vibe.runtimePolicy, runtimeMode: "approval-required" as const };
+      overruled = true;
+      expect(
+        yield* Effect.flip(vibe.runtime.resumeThread({ providerThread, runtimePolicy })),
+      ).toMatchObject({
+        _tag: "ProviderAdapterThreadInUseError",
+        detail: expect.stringContaining("bypass_tool_permissions"),
+      });
+      overruled = false;
+      yield* vibe.runtime.resumeThread({ providerThread, runtimePolicy });
+    }),
   );
 
   it.effect("plans in a new process without T3 tools and says when Plan mode ends", () =>

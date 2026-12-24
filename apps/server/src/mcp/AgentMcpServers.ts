@@ -17,7 +17,8 @@ import {
   CodexSettings,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
-import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath, expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
+import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -242,6 +243,43 @@ export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
   });
 }
 
+export function parseVibeToml(text: string): ReadonlyArray<FoundMcpServer> {
+  const file: unknown = parseToml(text);
+  if (!isRecord(file) || !Array.isArray(file.mcp_servers)) return [];
+  return file.mcp_servers.flatMap((server: unknown) => {
+    if (!isRecord(server)) return [];
+    const { name, transport, ...entry } = server;
+    if (typeof name !== "string" || !name.trim()) return [];
+    if (transport === "stdio") {
+      // Vibe takes a whole command line here, as an array or as one string it splits like a shell.
+      const argv = Array.isArray(entry.command)
+        ? entry.command
+        : tokenizeCliArgs(stringOf(entry.command));
+      entry.command = argv[0];
+      entry.args = [...argv.slice(1), ...(Array.isArray(entry.args) ? entry.args : [])];
+      if (typeof entry.command !== "string") return [];
+    } else if (transport === "http" || transport === "streamable-http") {
+      if (typeof entry.url !== "string" || "command" in entry) return [];
+      const auth = isRecord(entry.auth) ? entry.auth : entry;
+      if (auth.type !== "oauth") {
+        const headers = isRecord(auth.headers) ? { ...auth.headers } : {};
+        const variable = stringOf(auth.api_key_env);
+        const header = stringOf(auth.api_key_header) ?? "Authorization";
+        if (variable && !Object.keys(headers).some((key) => headerKey(key) === headerKey(header))) {
+          headers[header] = (stringOf(auth.api_key_format) ?? "Bearer {token}").replace(
+            "{token}",
+            () => `\${${variable}}`,
+          );
+        }
+        entry.headers = headers;
+        for (const key of ["auth", "api_key_header", "api_key_format", "api_key_env"])
+          delete entry[key];
+      }
+    } else return [];
+    return jsonEntry(name.trim(), entry) ?? [];
+  });
+}
+
 interface ConfigFile {
   readonly agent: string;
   readonly driver: ProviderDriverKind;
@@ -254,7 +292,7 @@ const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
 
 const enabledInstances = (
   providerInstances: ProviderInstanceConfigMap,
-  driver: "claudeAgent" | "codex",
+  driver: "claudeAgent" | "codex" | "vibe",
 ) =>
   Object.values(providerInstances).filter(
     (instance) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
@@ -305,8 +343,21 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     const layout = yield* resolveCodexHomeLayout(settings);
     codexFiles.push(path.join(layout.sharedHomePath, "config.toml"));
   }
+  const vibeFiles = enabledInstances(providerInstances, "vibe").map((instance) =>
+    // T3 passes VIBE_HOME through as written, and Vibe expands `~/` itself.
+    path.join(
+      expandHomePath(variable(instance, "VIBE_HOME"), home) || path.join(home, ".vibe"),
+      "config.toml",
+    ),
+  );
   const unique = (files: Array<string>) => [...new Set(files)];
   return [
+    ...unique(vibeFiles).map((file) => ({
+      agent: "Vibe",
+      driver: ProviderDriverKind.make("vibe"),
+      path: file,
+      parse: parseVibeToml,
+    })),
     ...unique(claudeFiles).map((file) => ({
       agent: "Claude",
       driver: ProviderDriverKind.make("claudeAgent"),

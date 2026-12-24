@@ -1,3 +1,4 @@
+import { makeVibeAuth } from "./auth.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -141,7 +142,11 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
     readonly method: string;
     readonly params: Record<string, unknown>;
   }>();
-  const seenRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const seenRequests: Array<{
+    method: string;
+    params: Record<string, unknown>;
+    process: number;
+  }> = [];
   const encoder = new TextEncoder();
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -155,7 +160,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
       if (ChildProcess.isStandardCommand(command) && command.command === "git") {
         return yield* realSpawner.spawn(command);
       }
-      processCount++;
+      const process = ++processCount;
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       activeStdout = stdout;
@@ -184,7 +189,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               }
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
-              seenRequests.push({ method, params });
+              seenRequests.push({ method, params, process });
               yield* Queue.offer(requests, { method, params });
               const custom = reply(method, params);
               if (custom !== undefined) {
@@ -354,6 +359,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
     },
   });
   return {
+    adapter,
     rescans,
     runtime,
     providerThread,
@@ -1070,6 +1076,11 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
                   },
                 };
           }
+          if (method === "agents/list")
+            // Vibe 3.2.9 answers this for the host only, never for a session.
+            return params["sessionId"] === undefined
+              ? { result: { approvalPolicies: raceLive ? [] : [{ name: "smart-approve" }] } }
+              : { error: { code: "method_not_found", message: "Method not found: agents/list" } };
           if (method === "session/start") probeSessions.push(params["kind"]);
           if (method === "session/delete") probeSessions.push(params["sessionId"]);
           if (method === "account/read") {
@@ -1126,6 +1137,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         const raced = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cached).pipe(
           withSpawner,
         );
+        expect(healthy.supportedRuntimeModes).toContain("auto");
+        expect(raced.supportedRuntimeModes).not.toContain("auto");
         expect(raced.usageLimits?.windows[0]?.usedPercent).toBe(30);
         expect(methods).toEqual([
           "initialize",
@@ -1137,6 +1150,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "identity/read",
           "session/ready/wait",
           "config/read",
+          "agents/list",
           "session/delete",
           "initialize",
           "config/read",
@@ -1145,9 +1159,75 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           "identity/read",
           "session/ready/wait",
           "config/read",
+          "agents/list",
           "session/delete",
         ]);
+        // A probe without an answer keeps the last confirmed Auto; an answer without it drops Auto.
+        const offered = yield* Ref.make(true);
+        const checkModes = checkVibeProviderStatus(
+          settings,
+          {},
+          process.cwd(),
+          cached,
+          offered,
+        ).pipe(
+          withSpawner,
+          Effect.map((snapshot) => snapshot.supportedRuntimeModes?.includes("auto")),
+        );
+        configFails = true;
+        expect(yield* checkModes).toBe(true);
+        configFails = false;
+        expect(yield* checkModes).toBe(false);
       }),
+  );
+
+  it.effect("uses Vibe device login and refreshes credentials only after completion", () =>
+    Effect.gen(function* () {
+      const { withSpawner, seenRequests } = yield* fakeVibeProcess((method) => {
+        if (method === "setup/status") return { result: { oidcEnabled: true } };
+        if (method === "setup/oidc-start") return { result: { attemptId: "attempt" } };
+        if (method === "setup/oidc-poll") return { result: { status: "completed" } };
+        if (method === "setup/logout") return logoutReply;
+        return undefined;
+      });
+      let logoutReply: FakeReply = { result: { signedOut: true } };
+      let changes = 0;
+      const options = {
+        instanceId: ProviderInstanceId.make("vibe"),
+        settings: decodeSettings({}),
+        environment: {},
+        cwd: process.cwd(),
+        onChanged: Effect.sync(() => {
+          changes++;
+        }),
+      };
+      expect(
+        yield* makeVibeAuth({ ...options, environment: { MISTRAL_API_KEY: "test" } }).pipe(
+          withSpawner,
+        ),
+      ).toBeUndefined();
+      const auth = yield* makeVibeAuth(options).pipe(withSpawner);
+      if (!auth) throw new Error("Missing Vibe sign-in");
+      yield* auth.start("owner");
+      const result = yield* auth.subscribe("owner").pipe(
+        Stream.filter((s) => s.phase === "succeeded" || s.phase === "failed"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(result).phase).toBe("succeeded");
+      expect(seenRequests.find((r) => r.method === "setup/oidc-poll")?.params).toEqual({
+        attemptId: "attempt",
+      });
+      expect(changes).toBe(1);
+      expect((yield* auth.logout(Effect.void)).message).toBe("Signed out.");
+      expect(changes).toBe(2);
+      logoutReply = { result: { signedOut: false } };
+      expect((yield* auth.logout(Effect.void)).phase).toBe("idle");
+      logoutReply = { result: { signedOut: true, envVarStillSet: "OTHER_KEY" } };
+      expect((yield* auth.logout(Effect.void)).message).toContain("OTHER_KEY");
+      logoutReply = { error: { code: "internal_error", message: "keyring locked" } };
+      expect((yield* auth.logout(Effect.void).pipe(Effect.flip)).operation).toBe("logout");
+      expect(changes).toBe(5);
+    }),
   );
 
   it.effect("refreshes the allowance on the attached session and keeps the last good sample", () =>
@@ -1213,6 +1293,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       yield* snapshot.refresh;
       yield* snapshot.refreshUsage!();
       expect(accountReads).toEqual([]);
+      expect((yield* snapshot.getSnapshot).auth.status).toBe("unauthenticated");
       signInRequired = false;
       yield* snapshot.refresh;
       expect(yield* readUsage).toBe(25);
@@ -1749,6 +1830,8 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       });
       expect((yield* turnStarted("stable-thread-turn")).providerTurn.providerThreadId).toBe(id);
       const nativeHistory = [userMessage("u1", "t1", "one"), userMessage("u2", "t2", "two")];
+      // Vibe's local runtime drops the turn ids of the conversation a fork inherits.
+      nativeHistory[0]!.turnId = undefined;
       const nativeMutations: string[] = [];
       const restarted = yield* openFakeVibe((method, params) => {
         if (method === "session/resume") nativeMutations.push(method);
@@ -1766,6 +1849,22 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         }
         return undefined;
       }, resumed);
+      // A fork's own turns start after the inherited conversation, which a rollback must keep.
+      const forkStart = yield* restarted.runtime.rollbackThread({
+        providerThread: resumed,
+        providerThreadTurns: [
+          checkpointTurn(resumed, "t3", 1),
+          { ...checkpointTurn(resumed, "unstarted", 2), nativeTurnRef: null },
+        ],
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("fork-start"),
+          appRunOrdinal: 0,
+        },
+      });
+      expect(forkStart.messages.map((message) => message.text)).toEqual(["one", "two"]);
+      expect(nativeMutations).toEqual(["session/resume"]);
+      nativeHistory[0]!.turnId = "t1";
       const firstTurn = checkpointTurn(resumed, "t1", 1);
       const toFirstTurn = rollbackToFirstTurn(resumed, [
         firstTurn,
@@ -1787,7 +1886,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       expect(otherThread.messages[0]?.id).not.toEqual(restoredNative.messages[0]?.id);
       nativeHistory[0]!.turnId = undefined;
       const empty = yield* restarted.runtime.rollbackThread({
-        providerThread: resumed,
+        providerThread: { ...resumed, forkedFrom: null },
         providerThreadTurns: [firstTurn],
         target: {
           type: "thread_start",
@@ -1797,6 +1896,115 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       });
       expect(empty.messages).toEqual([]);
       expect(nativeHistory).toEqual([]);
+    }),
+  );
+
+  it.effect("forks a steered turn through the process holding the source session", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const checkout = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "vibe-fork-" }),
+      );
+      const history = [
+        userMessage("u1", "t1", "one"),
+        userMessage("steer", "t1", "also"),
+        userMessage("u2", "t2", "two"),
+      ];
+      let forkRefusal: { code: string; data?: unknown } | undefined;
+      let forkCwd = "/source-checkout";
+      const vibe = yield* openFakeVibe((method, params) => {
+        if (method === "initialize")
+          return {
+            result: {
+              serverInfo: { name: "vibe-app-server", version: "3.2.9" },
+              protocolVersion: 1,
+            },
+          };
+        // Vibe pages newest-first; each fake page is one chronological chunk.
+        if (method === "session/history/list") return { result: { items: history } };
+        const forked = () => ({
+          result: { state: { session: { id: "native-fork", cwd: forkCwd } } },
+        });
+        if (method === "session/fork")
+          return forkRefusal ? { error: { ...forkRefusal, message: "No" } } : forked();
+        if (method === "session/relocate") {
+          forkCwd = String(params["cwd"]);
+          return forked();
+        }
+        if (params["sessionId"] === "native-fork" && method !== "runtime/read") return forked();
+        return undefined;
+      });
+      const targetThreadId = ThreadId.make("fork-thread");
+      const runtimePolicy = { ...vibe.runtimePolicy, cwd: checkout };
+      const target = yield* vibe.adapter.openSession({
+        threadId: targetThreadId,
+        providerSessionId: ProviderSessionId.make("fork-session"),
+        modelSelection: vibe.modelSelection,
+        runtimePolicy,
+      });
+      const turns = [
+        checkpointTurn(vibe.providerThread, "t1", 1),
+        checkpointTurn(vibe.providerThread, "t2", 2),
+      ];
+      const forkInput = {
+        sourceProviderThread: vibe.providerThread,
+        sourceProviderTurns: turns,
+        providerTurnId: turns[0]!.id,
+        targetThreadId,
+        runtimePolicy,
+      };
+      const thread = yield* target.forkThread(forkInput);
+      expect(thread).toMatchObject({
+        appThreadId: targetThreadId,
+        nativeThreadRef: { nativeId: "native-fork" },
+        forkedFrom: { providerThreadId: vibe.providerThread.id, providerTurnId: turns[0]!.id },
+      });
+      expect(thread.id).not.toBe(vibe.providerThread.id);
+      const sent = (method: string) => vibe.seenRequests.filter((seen) => seen.method === method);
+      expect(sent("session/fork")).toEqual([
+        {
+          method: "session/fork",
+          process: 1,
+          params: {
+            sourceSessionId: "native-session",
+            entryId: "steer",
+            attach: false,
+            historyLimit: 1,
+          },
+        },
+      ]);
+      expect(sent("session/relocate")).toMatchObject([
+        { process: 1, params: { sessionId: "native-fork", cwd: checkout } },
+      ]);
+      expect(sent("session/resume")).toMatchObject([
+        { process: 2, params: { sessionId: "native-fork" } },
+      ]);
+
+      // The latest turn needs no cut, and a turn missing from history must not copy later ones.
+      yield* target.forkThread({ ...forkInput, providerTurnId: turns[1]!.id });
+      expect(sent("session/fork").at(-1)?.params).not.toHaveProperty("entryId");
+      const missing = checkpointTurn(vibe.providerThread, "gone", 3);
+      const missingTurn = yield* target
+        .forkThread({
+          ...forkInput,
+          sourceProviderTurns: [missing],
+          providerTurnId: missing.id,
+        })
+        .pipe(Effect.flip);
+      expect(missingTurn._tag).toBe("ProviderAdapterForkThreadError");
+      expect(sent("session/fork")).toHaveLength(2);
+
+      expect((yield* vibe.adapter.getCapabilities()).threads.canForkFromTurn).toBe(true);
+      // Refusing one fork is not the same as lacking the method.
+      forkRefusal = { code: "invalid_params", data: { harnessCode: "fork_entry_not_found" } };
+      yield* target.forkThread(forkInput).pipe(Effect.flip);
+      expect((yield* vibe.adapter.getCapabilities()).threads.canForkFromTurn).toBe(true);
+      forkRefusal = { code: "invalid_params" };
+      yield* target.forkThread(forkInput).pipe(Effect.flip);
+      expect((yield* vibe.adapter.getCapabilities()).threads).toMatchObject({
+        canForkThread: false,
+        canForkFromTurn: false,
+      });
     }),
   );
 

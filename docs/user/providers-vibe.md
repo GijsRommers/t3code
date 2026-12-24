@@ -1,8 +1,8 @@
 # Mistral Vibe
 
 1. Install Mistral Vibe on the computer running your T3 Code environment. For example, run `uv tool install mistral-vibe`.
-2. Run `vibe` there and sign in. To use an API key instead, set `MISTRAL_API_KEY` in the Vibe provider's environment variables.
-3. Enable **Vibe** in **Settings → Providers**. If T3 Code can't find it, set **Binary path** to the installed `vibe-app-server` executable.
+2. Enable **Vibe** in **Settings → Providers**. If T3 Code can't find it, set **Binary path** to the installed `vibe-app-server` executable.
+3. Sign in from the same page. You can finish in a browser on any device. If you already signed in with `vibe` in a terminal, T3 Code uses that login. To use an API key instead, set `MISTRAL_API_KEY` in the Vibe provider's environment variables.
 4. Choose a Vibe model in the composer. Models that offer different thinking levels also show a **Thinking** control.
 
 To use a local model, enable **Use a local model** and enter the OpenAI-compatible API URL and model ID. On a remote environment, `localhost` means the remote computer.
@@ -13,7 +13,7 @@ In **Plan** mode, Vibe can only read files, search and ask you questions. It has
 
 Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` followed by an objective to start a goal on versions that support it. Use `/goal pause`, `/goal resume`, or `/goal clear` to manage it.
 
-When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. Forks use a [portable handoff](./portable-handoffs.md).
+When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
 ## Usage and voice
 

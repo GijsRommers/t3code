@@ -456,8 +456,9 @@ export function vibeAgentForRuntimeMode(runtimeMode: RuntimeMode): {
   readonly autoApprove: boolean;
 } {
   switch (runtimeMode) {
-    case "approval-required":
     case "auto":
+      return { agent: "smart-approve", autoApprove: false };
+    case "approval-required":
       return { agent: "ask", autoApprove: false };
     case "auto-accept-edits":
       return { agent: "accept-edits", autoApprove: false };

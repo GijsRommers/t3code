@@ -316,6 +316,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
             ),
       orchestrationAdapter,
       textGeneration,
+      investigatesCheckout: true,
       voiceTranscription: yield* makeVibeVoiceTranscription({
         cwd,
         settings: effectiveConfig,

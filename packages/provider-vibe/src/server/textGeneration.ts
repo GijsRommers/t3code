@@ -11,6 +11,8 @@ import * as TextGenerationOperations from "@t3tools/provider-core/server/textGen
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { TERMINAL_TURN_STATUSES, type VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import {
+  confirmVibeReadOnly,
+  VIBE_REVIEW_TOOLS,
   readVibeImageAttachments,
   resolveVibeModelId,
   withVibeAppServerClient,
@@ -45,13 +47,22 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
 
   const runVibeJson: TextGenerationOperations.Runner = Effect.fn("VibeTextGeneration.runVibeJson")(
     function* (request) {
-      const { operation, cwd, prompt, modelSelection } = request;
+      const { operation, cwd, prompt, modelSelection, investigate } = request;
       const images = yield* readVibeImageAttachments(
         request.attachments ?? [],
         host.resolveAttachmentPath,
       ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
       const output = yield* withVibeAppServerClient(
-        { settings, cwd, environment, clientName: "t3-code-vibe-text" },
+        {
+          settings,
+          cwd: investigate?.projectCwd ?? cwd,
+          environment: {
+            ...environment,
+            VIBE_ENABLE_MCP: "false",
+            VIBE_ENABLE_CONNECTORS: "false",
+          },
+          clientName: "t3-code-vibe-text",
+        },
         (client) =>
           Effect.gen(function* () {
             const reasoningEffort = getModelSelectionStringOptionValue(modelSelection, "thinking");
@@ -62,7 +73,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
                 headless: true,
                 agent: "ask",
                 autoApprove: false,
-                disabledTools: ["*"],
+                ...(investigate ? { enabledTools: VIBE_REVIEW_TOOLS } : { disabledTools: ["*"] }),
                 trustWorkspace: false,
               },
               model: resolveVibeModelId(modelSelection.model),
@@ -75,6 +86,12 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
                 .sessionDelete(sessionId)
                 .pipe(Effect.interruptible, Effect.timeoutOption("2 seconds"), Effect.ignore),
             );
+            if (
+              investigate &&
+              !(yield* confirmVibeReadOnly(client, sessionId, VIBE_REVIEW_TOOLS))
+            ) {
+              return yield* TextGenerationOperations.investigationUnsupported(operation, "Vibe");
+            }
             const { turn } = yield* client.turnStart({
               sessionId,
               message: [{ type: "text", text: prompt }, ...images],
@@ -106,7 +123,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
         Effect.scoped,
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.timeoutOrElse({
-          duration: VIBE_TEXT_GEN_TIMEOUT_MS,
+          duration: investigate?.timeoutMs ?? VIBE_TEXT_GEN_TIMEOUT_MS,
           orElse: () =>
             Effect.fail(new TextGenerationError({ operation, detail: "Vibe request timed out." })),
         }),
@@ -145,8 +162,5 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
     },
   );
 
-  return TextGenerationOperations.fromRunner(
-    "VibeTextGeneration",
-    TextGenerationOperations.withoutInvestigation("Vibe", runVibeJson),
-  );
+  return TextGenerationOperations.fromRunner("VibeTextGeneration", runVibeJson);
 });

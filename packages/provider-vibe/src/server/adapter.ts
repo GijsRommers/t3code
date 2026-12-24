@@ -156,6 +156,7 @@ const MAX_SETTLED_HISTORY_ENTRIES = 512;
 const FAILURE_ITEM_ORDINAL = 1;
 
 type VibeClient = VibeAppServer.VibeAppServerClient;
+type VibeContextWindow = { readonly maxTokens: number; readonly autoCompactThreshold?: number };
 
 const nativeRef = (nativeId: string) => ({
   driver: VIBE_PROVIDER,
@@ -203,6 +204,14 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
       class: "usage_limit",
       code: throttled ? VIBE_RATE_LIMIT_CODE : VIBE_USAGE_LIMIT_CODE,
       message: mistralIssueMessage(throttled ? "throttle" : "vibe"),
+    });
+  }
+  if (code === "compaction_replacement_too_large" || code === "compaction_request_too_large") {
+    return makeProviderFailure({
+      message:
+        "Vibe couldn't shorten this conversation enough to continue. Raise Auto-compact after in the Vibe settings if you set it, or continue in a new thread.",
+      class: "provider_error",
+      code,
     });
   }
   const unavailable = typeof httpStatus === "number" && httpStatus >= 500;
@@ -372,6 +381,10 @@ interface AdapterState {
   >;
   startingRun: RunIdentity | undefined;
   startingInput: ProviderAdapter.ProviderAdapterTurnInput | undefined;
+  /** An end Vibe sent before it answered the `turn/start` that names its turn. */
+  unstartedTerminal:
+    | { readonly nativeTurnId: string; readonly method: string; readonly params: unknown }
+    | undefined;
   adoptingThread: AdoptionEvent[] | undefined;
   /** History entries by native id, so `history/entryUpdated` patches can be applied. */
   entries: Map<string, Record<string, unknown>>;
@@ -1219,6 +1232,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       observedTurns: new Map(),
       startingRun: undefined,
       startingInput: undefined,
+      unstartedTerminal: undefined,
       adoptingThread: undefined,
       entries: new Map(),
       historyEventIds: new Map(),
@@ -1255,7 +1269,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     let contextReading: unknown;
     let contextEventId: number | undefined;
     let contextModel: string | undefined;
-    let contextWindow: number | null | undefined;
+    let contextWindow: VibeContextWindow | null | undefined;
+    /** The model whose auto-compact limit this session was given; Vibe keeps one per model. */
+    let compactionLimitModel: string | undefined;
     let contextVersion = 0;
     let retryWindowAt = 0;
     const invalidateWindow = () => {
@@ -1270,19 +1286,65 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       contextReading = session.contextUsage;
       contextEventId = watermark;
       contextModel = session.model ?? undefined;
+      compactionLimitModel = undefined;
       invalidateWindow();
     };
 
     const fetchWindow = (sessionId: string) =>
       connection.client.sessionContextRead(sessionId).pipe(
         Effect.timeout("1 second"),
-        Effect.map(({ breakdown }) =>
-          Number.isSafeInteger(breakdown.contextWindow) && breakdown.contextWindow > 0
-            ? breakdown.contextWindow
-            : null,
-        ),
+        Effect.map(({ breakdown }): VibeContextWindow | null => {
+          const { contextWindow: maxTokens, compactionThreshold = 0 } = breakdown;
+          if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) return null;
+          return Number.isSafeInteger(compactionThreshold) && compactionThreshold > 0
+            ? { maxTokens, autoCompactThreshold: compactionThreshold }
+            : { maxTokens };
+        }),
         Effect.orElseSucceed(() => null),
       );
+
+    /**
+     * Applies the user's auto-compact limit to `model` for this session only. Vibe's own setting
+     * for all models gives way to a model's built-in limit, so the model's entry has to be set.
+     * Answers whether the limit changed.
+     */
+    const limitCompaction = Effect.fn("VibeAdapter.limitCompaction")(function* (
+      sessionId: string,
+      model: string,
+    ) {
+      const threshold = Number(options.settings.autoCompactThreshold);
+      if (threshold === 0 || compactionLimitModel === model) return false;
+      const key = model.replaceAll("~", "~0").replaceAll("/", "~1");
+      const problem = yield* connection.client
+        .configWrite({
+          sessionId,
+          ops: [
+            {
+              op: "set",
+              path: `/models/${key}/auto_compact_threshold`,
+              value: threshold,
+              targetLayer: "overrides",
+            },
+          ],
+          reason: "T3 Code auto-compact",
+        })
+        .pipe(
+          Effect.timeout("10 seconds"),
+          Effect.map((written) =>
+            written.rejected || written.failures?.length
+              ? (written.reason ?? written.failures?.join("; ") ?? "rejected")
+              : undefined,
+          ),
+          Effect.catch((cause) => Effect.succeed(cause.message)),
+        );
+      // The turn can still run on the model's own limit, which is the one T3 then shows.
+      if (problem !== undefined) {
+        yield* Effect.logWarning("Vibe did not take the auto-compact limit.", { model, problem });
+        return false;
+      }
+      compactionLimitModel = model;
+      return true;
+    });
 
     const contextSnapshot = () => {
       const reading = asRecord(contextReading);
@@ -1303,7 +1365,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         usedTokens: inputTokens + outputTokens,
         inputTokens,
         outputTokens,
-        ...(contextWindow ? { maxTokens: contextWindow } : {}),
+        ...contextWindow,
       };
     };
 
@@ -1326,7 +1388,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
     // The notification reader also delivers RPC replies. Never wait for one in a patch handler.
     const refreshWindow = Effect.fnUntraced(function* (sessionId: string) {
-      if (typeof contextWindow === "number" || !contextSnapshot()) return;
+      if (contextWindow || !contextSnapshot()) return;
       if (contextWindow === null && (yield* Clock.currentTimeMillis) < retryWindowAt) return;
       const version = contextVersion;
       contextWindow = null;
@@ -1881,7 +1943,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             : state.recoveredStop?.nativeTurnId === nativeTurnId
               ? state.recoveredStop
               : undefined);
-        if (!tracked) return;
+        if (!tracked) {
+          if (
+            state.startingRun &&
+            notificationSessionId === sessionIdOf() &&
+            !state.observedTurns.has(nativeTurnId)
+          )
+            state.unstartedTerminal = { nativeTurnId, method, params };
+          return;
+        }
         if (
           chain &&
           (notificationSessionId !== sessionIdOf() ||
@@ -3606,11 +3676,17 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (modelWrite.rejected || modelWrite.failures?.length) {
         return yield* modelWriteRejected(modelWrite);
       }
+      const limited = yield* limitCompaction(nativeSessionId, modelAlias);
+      // Read before the old window is dropped, so the context meter doesn't lose its size.
+      const limitedWindow =
+        limited && contextModel === modelAlias ? yield* fetchWindow(nativeSessionId) : null;
       yield* notificationProjectionLock.withPermits(1)(
         Effect.gen(function* () {
-          if (contextModel === modelAlias || sessionIdOf() !== nativeSessionId) return;
+          if (sessionIdOf() !== nativeSessionId) return;
+          if (contextModel === modelAlias && !limited) return;
           contextModel = modelAlias;
           invalidateWindow();
+          if (limitedWindow) contextWindow = limitedWindow;
           yield* projectContext(nativeSessionId);
         }),
       );
@@ -3781,6 +3857,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       yield* turnInput.onPromptOffer ?? Effect.void;
       state.startingRun = startingRun;
       state.startingInput = turnInput;
+      state.unstartedTerminal = undefined;
       const startingConnection = connection;
       const retireUnconfirmedStart = (error: ProviderAdapter.ProviderAdapterProtocolError) =>
         retireConnection(startingConnection).pipe(
@@ -3851,7 +3928,21 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (turn !== undefined) {
         // Vibe already runs the turn, so finish projecting it even if this start is interrupted.
         yield* Effect.uninterruptible(
-          onNotification("turn/started", { sessionId: nativeSessionId, turn }),
+          Effect.gen(function* () {
+            yield* onNotification("turn/started", { sessionId: nativeSessionId, turn });
+            const ended = state.unstartedTerminal;
+            state.unstartedTerminal = undefined;
+            if (ended?.nativeTurnId !== turn.id) return;
+            // Its history came before the turn too, so those rows don't belong to a run yet.
+            yield* notificationProjectionLock.withPermits(1)(
+              Effect.forEach(
+                [...state.entries].filter(([, entry]) => entry["turnId"] === turn.id),
+                ([entryId, entry]) => projectHistoryEntry(entry, entryId, input.threadId),
+                { discard: true },
+              ),
+            );
+            yield* onNotification(ended.method, ended.params);
+          }),
         );
       }
       state.agentFeedback = agentFeedback;

@@ -463,7 +463,10 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       typed(
         "session/context/read",
         Schema.Struct({
-          breakdown: Schema.Struct({ contextWindow: Schema.Number }),
+          breakdown: Schema.Struct({
+            contextWindow: Schema.Number,
+            compactionThreshold: Schema.optional(Schema.Number),
+          }),
         }),
         { sessionId },
       ),

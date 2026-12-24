@@ -7,6 +7,8 @@
 
 To use a local model, enable **Use a local model** and enter the OpenAI-compatible API URL and model ID. You don't need a Mistral account for it, and new threads use it unless you pick another model. On a remote environment, `localhost` means the remote computer.
 
+Vibe shortens a long conversation on its own before the model's context runs out. To make it do so earlier or later, set **Auto-compact after** to a number of tokens from `10000` to `1000000`. If the model can't use that number, Vibe uses the closest one it can. This applies only to T3 Code threads and doesn't change your Vibe config.
+
 ## Working in a thread
 
 In **Plan** mode, Vibe can only read files, search and ask you questions. It has no shell, edit or MCP tools until you switch back to implement the plan. Goals can't start in Plan mode.

@@ -14,6 +14,8 @@ export function vibeModelEnvironmentVariableKey(name: string): string {
   return VIBE_MODEL_ENVIRONMENT_VARIABLES.some((variable) => variable === upper) ? upper : name;
 }
 
+const AUTO_COMPACT_THRESHOLD_PATTERN = /^(?:|[1-9]\d{4,5}|1000000)$/;
+
 const localModelFieldVisibility = { field: "localModelEnabled", values: ["true"] };
 
 export const VibeSettings = makeProviderSettingsSchema(
@@ -64,13 +66,30 @@ export const VibeSettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    autoCompactThreshold: TrimmedString.check(
+      Schema.isPattern(AUTO_COMPACT_THRESHOLD_PATTERN),
+    ).pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "Auto-compact after",
+        description:
+          "Compact after 10,000 to 1,000,000 tokens. Vibe adjusts a value the model can't use. Leave empty to use each model's default.",
+        providerSettingsForm: { placeholder: "e.g. 300000", clearWhenEmpty: "omit" },
+      }),
+    ),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
   {
-    order: ["binaryPath", "localModelEnabled", "localModelBaseUrl", "localModelId"],
+    order: [
+      "binaryPath",
+      "autoCompactThreshold",
+      "localModelEnabled",
+      "localModelBaseUrl",
+      "localModelId",
+    ],
   },
 );
 export type VibeSettings = typeof VibeSettings.Type;

@@ -159,7 +159,7 @@ export function vibeHistoryTurnItem(
     const summary = text(details?.["summary"]);
     return {
       ...base,
-      status: streaming ? "running" : "completed",
+      status: streaming ? "running" : asRecord(details?.["error"]) ? "failed" : "completed",
       title: text(entry["message"]) ?? (streaming ? "Compacting context" : "Context compacted"),
       type: "compaction",
       driver: null,

@@ -279,6 +279,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
   existingProviderThread?: OrchestrationV2ProviderThread,
   promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
   refreshLimits: Effect.Effect<ServerProviderUsageLimits | undefined> = Effect.undefined,
+  settings: Parameters<typeof decodeSettings>[0] = {},
 ) {
   const { withSpawner, send, responses, seenRequests, environments, requestIds, takeRequest } =
     yield* fakeVibeProcess(reply);
@@ -299,7 +300,7 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (
         rescans.push(cwd);
       }),
     instanceId,
-    settings: decodeSettings({}),
+    settings: decodeSettings(settings),
     environment: {},
   }).pipe(withSpawner);
 
@@ -523,6 +524,110 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         });
         expect(yield* next()).toEqual({ usedTokens: 10, inputTokens: 8, outputTokens: 2 });
       }),
+  );
+  it.effect("sets the auto-compact limit once per model and reports the one Vibe uses", () =>
+    Effect.gen(function* () {
+      const writes: unknown[] = [];
+      let turns = 0;
+      const vibe = yield* openFakeVibe(
+        (method, params) => {
+          if (method === "session/start")
+            return sessionReply({
+              session: {
+                id: "native-session",
+                model: "mistral-large",
+                contextUsage: { inputTokens: 10 },
+              },
+            });
+          if (method === "config/write") writes.push(params["ops"]);
+          if (method === "session/context/read")
+            return {
+              result: {
+                breakdown: {
+                  contextWindow: 1048576,
+                  compactionThreshold: writes.length === 0 ? 400000 : 50000,
+                },
+              },
+            };
+          if (method === "turn/start")
+            return { result: { turn: nativeTurn(`turn-${++turns}`, "in_progress") } };
+          return undefined;
+        },
+        undefined,
+        undefined,
+        undefined,
+        { autoCompactThreshold: "20000" },
+      );
+      expect(vibe.providerThread.contextUsage).toMatchObject({ autoCompactThreshold: 400000 });
+      const run = Effect.fnUntraced(function* (ordinal: number, model: string) {
+        const input = vibe.turnInput(ordinal);
+        yield* vibe.runtime.startTurn({
+          ...input,
+          modelSelection: { ...input.modelSelection, model },
+        });
+        yield* vibe.notify("turn/completed", { turn: nativeTurn(`turn-${ordinal}`, "completed") });
+        yield* vibe.takeEvent("turn.terminal");
+      });
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      expect(
+        (yield* vibe.takeEvent(
+          "provider_thread.updated",
+          ({ providerThread }) => providerThread.contextUsage?.autoCompactThreshold !== 400000,
+        )).providerThread.contextUsage,
+      ).toMatchObject({ maxTokens: 1048576, autoCompactThreshold: 50000 });
+      yield* vibe.notify("turn/completed", { turn: nativeTurn("turn-1", "completed") });
+      yield* vibe.takeEvent("turn.terminal");
+      yield* run(2, "mistral-large");
+      yield* run(3, "team/coder");
+      const limit = (model: string) => [
+        {
+          op: "set",
+          path: `/models/${model}/auto_compact_threshold`,
+          value: 20000,
+          targetLayer: "overrides",
+        },
+      ];
+      expect(writes).toEqual([limit("mistral-large"), limit("team~1coder")]);
+    }),
+  );
+  it.effect("ends a turn that Vibe fails before answering its start", () =>
+    Effect.gen(function* () {
+      const failed = {
+        ...nativeTurn("turn-1", "failed"),
+        error: { code: "compaction_replacement_too_large", message: "native detail" },
+      };
+      const vibe = yield* openFakeVibe((method) =>
+        method === "turn/start"
+          ? {
+              result: { turn: nativeTurn("turn-1", "in_progress") },
+              notifications: [
+                notification("history/entryAdded", {
+                  entry: {
+                    id: "compaction",
+                    turnId: "turn-1",
+                    type: "checkpoint",
+                    kind: "compaction",
+                    generationStatus: "completed",
+                    message: "Context compaction failed",
+                    details: { trigger: "automatic", error: { code: failed.error.code } },
+                  },
+                }),
+                notification("turn/completed", { turn: failed }),
+              ],
+            }
+          : undefined,
+      );
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      expect(
+        (yield* vibe.takeEvent("turn_item.updated", ({ turnItem }) => turnItem.runId !== null))
+          .turnItem,
+      ).toMatchObject({ type: "compaction", status: "failed", runId: "run-1" });
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({
+        status: "failed",
+        failure: { message: expect.stringContaining("Auto-compact after") },
+      });
+      yield* vibe.runtime.startTurn(vibe.turnInput(2));
+    }),
   );
   it.effect("retries a failed context window lookup on a later reading without polling", () =>
     Effect.gen(function* () {

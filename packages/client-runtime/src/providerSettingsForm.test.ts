@@ -75,15 +75,17 @@ describe("ProviderSettingsForm helpers", () => {
     const vibe = providerClients.get(ProviderDriverKind.make("vibe"))!;
     const keys = (value: unknown) =>
       deriveProviderSettingsFields(vibe, value).map((field) => field.key);
-    expect(keys({})).toEqual(["binaryPath", "localModelEnabled"]);
+    expect(keys({})).toEqual(["binaryPath", "autoCompactThreshold", "localModelEnabled"]);
     expect(keys({ localModelEnabled: true })).toEqual([
       "binaryPath",
+      "autoCompactThreshold",
       "localModelEnabled",
       "localModelBaseUrl",
       "localModelId",
     ]);
     expect(keys({ localModelEnabled: false, localModelId: "devstral" })).toEqual([
       "binaryPath",
+      "autoCompactThreshold",
       "localModelEnabled",
       "localModelId",
     ]);

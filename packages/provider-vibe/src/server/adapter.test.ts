@@ -3512,6 +3512,67 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("settles a steer once Vibe reads it and resends one it never read", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      const start = Effect.fnUntraced(function* (ordinal: number, messageId?: MessageId) {
+        const input = vibe.turnInput(ordinal);
+        yield* vibe.runtime.startTurn(
+          messageId ? { ...input, message: { ...input.message, messageId } } : input,
+        );
+        const { providerTurn } = yield* vibe.takeEvent("provider_turn.updated");
+        const steer = (id: string) =>
+          vibe.runtime.steerTurn({
+            threadId: vibe.threadId,
+            runId: input.runId,
+            providerThread: vibe.providerThread,
+            providerTurnId: providerTurn.id,
+            message: { ...input.message, messageId: MessageId.make(id) },
+          });
+        const report = (method: string, inputEntryId: string) =>
+          vibe.notify(method, { turn: { id: `turn-${ordinal}`, inputEntryId } });
+        return { steer, report };
+      });
+      const settledUntilTerminal = Effect.gen(function* () {
+        const settled: unknown[] = [];
+        while (true) {
+          const event = yield* vibe.takeNextEvent;
+          if (event.type === "steer.updated")
+            settled.push([event.messageId, event.status, event.atPromptStart]);
+          if (event.type === "turn.terminal") return settled;
+        }
+      });
+
+      const first = yield* start(1);
+      yield* first.steer("one");
+      yield* first.steer("two");
+      yield* first.steer("three");
+      yield* first.report("turn/started", "message-1");
+      // Vibe names only the latest of the steers it read together.
+      yield* first.report("turn/started", "two");
+      yield* first.report("turn/completed", "two");
+      expect(yield* settledUntilTerminal).toEqual([
+        ["one", "completed", true],
+        ["two", "completed", true],
+        ["three", "completed", undefined],
+      ]);
+
+      const second = yield* start(2);
+      yield* second.steer("unread");
+      yield* second.report("turn/interrupted", "message-2");
+      expect(yield* settledUntilTerminal).toEqual([]);
+
+      // Vibe refuses a prompt that reuses the id of a steer it still holds.
+      yield* start(3, MessageId.make("unread"));
+      const prompts = vibe.seenRequests.filter(({ method }) => method === "turn/start");
+      expect(prompts.map(({ params }) => params["clientUserMessageId"])).toEqual([
+        "message-1",
+        "message-2",
+        undefined,
+      ]);
+    }),
+  );
+
   it.effect("unblocks a replayed turn when recovery adopts a new native session", () =>
     Effect.gen(function* () {
       const newSessionId = "replacement-session";

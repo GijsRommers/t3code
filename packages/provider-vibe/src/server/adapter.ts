@@ -116,6 +116,7 @@ import {
 } from "./historyItems.ts";
 import { makeVibeMcpAppCaptures, makeVibeMcpAppRequests } from "./mcpApps.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";
+import { makeVibeSteerReceipts } from "./steerReceipts.ts";
 
 // Resume needs a visible native user entry as a rewind anchor. The display
 // annotation lets T3 omit that synthetic entry from its conversation.
@@ -1074,6 +1075,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       agentFeedback: "off",
     };
 
+    const steerReceipts = makeVibeSteerReceipts();
     let chain: GoalChain | undefined;
     let activating: Deferred.Deferred<void> | undefined;
     let goalReadVersion = 0;
@@ -1624,6 +1626,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const turn = asRecord(record["turn"]);
         const nativeTurnId = nonEmpty(turn?.["id"]);
         if (!nativeTurnId || !state.thread) return;
+        yield* Effect.forEach(
+          steerReceipts.read(nativeTurnId, nonEmpty(turn?.["inputEntryId"])),
+          emit,
+          { discard: true },
+        );
         const startedAt =
           entryTime(turn ?? {}, "startedAt") ?? persistedTurn?.startedAt ?? (yield* DateTime.now);
         const providerTurnId =
@@ -1771,6 +1778,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             },
           });
         }
+        yield* Effect.forEach(
+          steerReceipts.ended(
+            nativeTurnId,
+            nonEmpty(turn?.["inputEntryId"]),
+            terminalStatus === "completed",
+          ),
+          emit,
+          { discard: true },
+        );
         const completedTurn = {
           ...providerTurn,
           status: terminalStatus,
@@ -3529,7 +3545,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const turn = yield* startingConnection.client
         .turnStart({
           sessionId: nativeSessionId,
-          clientUserMessageId: turnInput.message.messageId,
+          ...(steerReceipts.claimed(turnInput.message.messageId)
+            ? {}
+            : { clientUserMessageId: turnInput.message.messageId }),
           ...(turnInput.resume ? { userDisplayContent: VIBE_RESUME_DISPLAY_CONTENT } : {}),
           message: [{ type: "text", text: promptText }, ...message.images],
         })
@@ -3777,12 +3795,19 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         steerInput.message.text,
         steerInput.message.attachments,
       );
+      const { messageId } = steerInput.message;
       state.steering += 1;
       yield* Effect.gen(function* () {
+        steerReceipts.sent({
+          threadId: steerInput.threadId,
+          runId: steerInput.runId,
+          messageId,
+          nativeTurnId: activeTurn.nativeTurnId,
+        });
         const delivery = yield* connection.client
           .turnSteer({
             sessionId: nativeSessionId,
-            clientUserMessageId: steerInput.message.messageId,
+            clientUserMessageId: messageId,
             expectedTurnId: activeTurn.nativeTurnId,
             message: [{ type: "text", text: message.text }, ...message.images],
           })
@@ -3790,19 +3815,29 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (delivery._tag === "Failure" && !unconfirmedRequest(delivery.failure)) {
           const cause = delivery.failure;
           // Vibe answers `conflict` or `stale_turn` when the turn can no longer take the steer.
-          return yield* cause._tag === "VibeAppServerRequestError" &&
-          (cause.code === "conflict" || cause.code === "stale_turn")
-            ? new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                driver: VIBE_PROVIDER,
-                providerThreadId: steerInput.providerThread.id,
-                providerTurnId: steerInput.providerTurnId,
-              })
-            : protocolError(cause);
+          if (
+            cause._tag === "VibeAppServerRequestError" &&
+            (cause.code === "conflict" || cause.code === "stale_turn")
+          ) {
+            steerReceipts.declined(messageId);
+            return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+              driver: VIBE_PROVIDER,
+              providerThreadId: steerInput.providerThread.id,
+              providerTurnId: steerInput.providerTurnId,
+            });
+          }
+          yield* Effect.forEach(
+            steerReceipts.refused(messageId, steerInput.requeuedIfUnread === true),
+            emit,
+            { discard: true },
+          );
+          return yield* protocolError(cause);
         }
-        if (delivery._tag === "Success" && Option.isSome(delivery.success)) return;
+        if (delivery._tag === "Success" && Option.isSome(delivery.success)) {
+          return steerReceipts.accepted(messageId);
+        }
         // Vibe may have taken the steer, so sending it again could deliver it twice.
         const now = yield* DateTime.now;
-        const { messageId } = steerInput.message;
         yield* emit({
           type: "turn_item.updated",
           driver: VIBE_PROVIDER,
@@ -4631,6 +4666,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       startTurn,
       compactThread,
       resumeTurn: (resumeInput) => startTurn(ProviderAdapter.resumeTurnInput(resumeInput)),
+      reportsSteerAcceptance: true,
       steerTurn,
       interruptTurn: stopTurn,
       stopSubagent,

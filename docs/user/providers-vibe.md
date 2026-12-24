@@ -15,6 +15,8 @@ If `bypass_tool_permissions` is on in your Vibe settings, Vibe never asks for ap
 
 You can change the permission mode while Vibe works, and it applies to the current turn and its subagents. A question that is already open still needs your answer. If Vibe can't confirm a stricter mode, T3 Code ends the session so work never continues with more access than you chose.
 
+A message you send while Vibe works stays pending until Vibe reads it. If the turn fails first, T3 Code sends the message as the next turn. If you press Stop first, it asks you to send it again if you still need it.
+
 Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` followed by an objective to start a goal on versions that support it. Use `/goal pause`, `/goal resume`, or `/goal clear` to manage it.
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. If Vibe starts its own subagents instead, open one to follow its work or stop it without stopping the rest. When one finishes after Vibe's turn has ended, the thread continues with its result. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).

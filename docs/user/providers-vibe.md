@@ -21,6 +21,8 @@ Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` 
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. If Vibe starts its own subagents instead, open one to follow its work or stop it without stopping the rest. When one finishes after Vibe's turn has ended, the thread continues with its result. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
+Vibe can start a command in the background, such as a test run, and wait for it. The thread shows **Working** until the command ends, then Vibe continues with the result. Commands that Vibe leaves running without waiting, such as a dev server, don't continue the thread when they end. **Stop** ends both kinds. Vibe's own subagents can't wait this way.
+
 ## MCP servers
 
 Vibe uses the MCP servers in its own config, not the ones you add in T3 Code. When one that uses OAuth needs you to sign in, open **Settings → Tools**, select **Sign in** next to it, and approve in your browser. If the browser can't open the last page, which is normal on a remote environment, paste that page's address into **Finish sign-in**.

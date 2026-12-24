@@ -2768,6 +2768,83 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
+  it.effect("wakes the thread for a command the agent waits on, but not after a Stop", () =>
+    Effect.gen(function* () {
+      const offers =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const vibe = yield* openFakeVibe().pipe(
+        Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+          offer: (request) => Queue.offer(offers, request),
+          take: Effect.never,
+        }),
+      );
+      const { runtime, providerThread } = vibe;
+      let eventId = 0;
+      const report = (...processes: ReadonlyArray<readonly [string, string, number?]>) =>
+        vibe.notify("session/snapshot", {
+          eventId: ++eventId,
+          state: {
+            backgroundProcesses: processes.map(([processId, status, exitCode = null]) => ({
+              processId,
+              command: `run ${processId}`,
+              status,
+              exitCode,
+            })),
+          },
+        });
+      const listed = (count: number) =>
+        vibe.takeEvent(
+          "provider_thread.updated",
+          (event) => event.providerThread.pendingBackgroundTasks?.length === count,
+        );
+      const turn = Effect.fnUntraced(function* (ordinal: number) {
+        yield* runtime.startTurn(vibe.turnInput(ordinal));
+        yield* vibe.notify("turn/completed", { turn: { id: `turn-${ordinal}` } });
+        return (yield* vibe.takeEvent("turn.terminal")).providerTurnId;
+      });
+
+      yield* report(["server", "running"], ["tests", "running"]);
+      yield* listed(2);
+      expect(
+        yield* runtime.awaitBackgroundTasks!({
+          providerThread,
+          taskIds: ["tests", "gone"],
+          awaited: true,
+        }),
+      ).toEqual({ matched: ["tests"] });
+      expect((yield* listed(2)).providerThread.pendingBackgroundTasks).toEqual([
+        expect.not.objectContaining({ awaited: true }),
+        expect.objectContaining({ taskId: "tests", awaited: true }),
+      ]);
+      yield* turn(1);
+      expect(yield* runtime.hasPendingBackgroundWork!).toBe(true);
+      yield* report(["server", "completed", 0], ["tests", "running"]);
+      yield* report(["server", "completed", 0], ["tests", "completed", 1]);
+      const wake = yield* Queue.take(offers);
+      expect(wake).toMatchObject({
+        detail: expect.stringContaining("failed (exit 1): run tests"),
+        notification: { outcome: "failed" },
+      });
+      const isCurrent = wake.dispatchIfCurrent!(Effect.void).pipe(Effect.map(Option.isSome));
+      expect(yield* isCurrent).toBe(true);
+      const providerTurnId = yield* turn(2);
+      expect(yield* isCurrent).toBe(false);
+
+      yield* report(["build", "running"]);
+      yield* listed(1);
+      yield* runtime.awaitBackgroundTasks!({ providerThread, taskIds: ["build"], awaited: true });
+      yield* runtime.interruptTurn({ providerThread, providerTurnId, requestRuntimeRestart: true });
+      expect(yield* vibe.takeRequest("session/backgroundProcess/stop")).toMatchObject({
+        processId: "build",
+      });
+      // The command can still finish by itself before Vibe handles the stop.
+      yield* report(["build", "completed", 0]);
+      yield* listed(0);
+      yield* runtime.applyThreadTitle!({ providerThread, title: "Settled" });
+      expect(yield* Queue.size(offers)).toBe(0);
+    }),
+  );
+
   it.effect.each([true, false])(
     "applies a stricter mode while Vibe works, or ends the session (confirmed: %s)",
     (confirmed) =>

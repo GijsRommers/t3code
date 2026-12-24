@@ -117,6 +117,7 @@ export const PublicSessionState = Schema.Struct({
     Schema.Struct({ items: Schema.Array(Schema.Unknown), paused: Schema.Boolean }),
   ),
   childSessions: Schema.optional(Schema.Array(Schema.Unknown)),
+  backgroundProcesses: Schema.optional(Schema.Array(Schema.Unknown)),
 });
 export type PublicSessionState = typeof PublicSessionState.Type;
 

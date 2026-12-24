@@ -13,6 +13,7 @@ import { isOrchestrationV2WorkActive, parseGoalCommand } from "@t3tools/contract
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type {
   OrchestrationV2ConversationMessage,
+  OrchestrationV2Notification,
   OrchestrationV2PlanArtifact,
   OrchestrationV2ProviderGoal,
   OrchestrationV2RuntimeRequest,
@@ -105,6 +106,11 @@ import {
   matchesGoalCallback,
 } from "./goals.ts";
 import { VibeHandoffForkCapabilities, VibeProviderCapabilities } from "./capabilities.ts";
+import {
+  makeVibeBackgroundProcesses,
+  VIBE_BACKGROUND_WAIT_INSTRUCTIONS,
+  vibeProcessWakeDetail,
+} from "./backgroundProcesses.ts";
 import { makeVibeChildThreads } from "./childThreads.ts";
 import { makeVibeMcpSignIn } from "./mcpSignIn.ts";
 import {
@@ -531,8 +537,52 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       stopping?: Deferred.Deferred<void>;
     }
     const spawns = new Map<string, Spawn>();
-    // Vibe hands a finished subagent's result to the next turn, whoever starts it.
+    // Vibe hands the result of finished background work to the next turn, whoever starts it.
     let wakeGeneration = 0;
+    const offerWake = Effect.fnUntraced(function* (
+      detail: string,
+      notification: OrchestrationV2Notification,
+    ) {
+      if (state.activeTurn || state.startingRun || chain || !state.thread) return;
+      const generation = wakeGeneration;
+      yield* continuationRequests.offer({
+        threadId: input.threadId,
+        providerThreadId: state.thread.id,
+        driver: VIBE_PROVIDER,
+        dispatchIfCurrent: (dispatch) =>
+          Effect.suspend(() =>
+            generation === wakeGeneration ? Effect.asSome(dispatch) : Effect.succeedNone,
+          ),
+        delivery: "message_text",
+        detail,
+        notification,
+      });
+    });
+
+    const backgroundProcesses = makeVibeBackgroundProcesses();
+    const publishProcesses = Effect.fnUntraced(function* () {
+      if (!state.thread) return;
+      state.thread = {
+        ...state.thread,
+        pendingBackgroundTasks: backgroundProcesses.tasks(),
+        updatedAt: yield* DateTime.now,
+      };
+      yield* emit({
+        type: "provider_thread.updated",
+        driver: VIBE_PROVIDER,
+        providerThread: state.thread,
+        ...(!state.activeTurn ? { sessionScoped: true } : {}),
+      });
+    });
+    const updateProcesses = Effect.fnUntraced(function* (
+      ...reported: Parameters<typeof backgroundProcesses.update>
+    ) {
+      const { changed, ended } = backgroundProcesses.update(...reported);
+      if (changed) yield* publishProcesses();
+      const notification = backgroundWorkNotification(ended);
+      // A process that ends during a turn is read by that turn, which offerWake leaves alone.
+      if (notification) yield* offerWake(vibeProcessWakeDetail(ended), notification);
+    });
 
     const publishSpawn = Effect.fnUntraced(function* (entryId: string, spawn: Spawn) {
       const { childId, input: spawnInput, turn } = spawn;
@@ -703,27 +753,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (spawn.task === previous) return;
       yield* publishSpawn(entryId, spawn);
       const { status, title, childThreadId } = spawn.task;
-      if (
-        !result ||
-        (status !== "completed" && status !== "failed") ||
-        state.activeTurn ||
-        state.startingRun ||
-        chain ||
-        !state.thread
-      )
-        return;
-      const generation = wakeGeneration;
-      yield* continuationRequests.offer({
-        threadId: input.threadId,
-        providerThreadId: state.thread.id,
-        driver: VIBE_PROVIDER,
-        dispatchIfCurrent: (dispatch) =>
-          Effect.suspend(() =>
-            generation === wakeGeneration ? Effect.asSome(dispatch) : Effect.succeedNone,
-          ),
-        delivery: "message_text",
-        detail: `Subagent ${title ? `"${title}" ` : ""}${status}. Vibe added its result to this conversation. Continue from there.`,
-        notification: backgroundWorkNotification([
+      if (!result || (status !== "completed" && status !== "failed")) return;
+      yield* offerWake(
+        `Subagent ${title ? `"${title}" ` : ""}${status}. Vibe added its result to this conversation. Continue from there.`,
+        backgroundWorkNotification([
           {
             kind: "subagent",
             ...(title ? { label: title } : {}),
@@ -731,7 +764,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             ...(childThreadId ? { childThreadId } : {}),
           },
         ]),
-      });
+      );
     });
 
     const projectHistoryEntry = Effect.fnUntraced(function* (
@@ -1439,6 +1472,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }
       }
 
+      yield* updateProcesses(nativeState.backgroundProcesses, watermark, true);
       if (connection.interactive) yield* projectGoal(nativeState.session.goal ?? null);
       const target = compactedOwner?.turnId;
       if (
@@ -1548,6 +1582,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           return;
         }
         if (entry["type"] !== "callback") return;
+      }
+      if (method === "session/snapshot") {
+        const eventId = record["eventId"];
+        yield* updateProcesses(
+          asRecord(record["state"])?.["backgroundProcesses"],
+          typeof eventId === "number" ? eventId : undefined,
+        );
+        return;
       }
       if (method === "session/childSessionUpdated") {
         if (notificationSessionId === currentSessionId)
@@ -2879,6 +2921,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         state.recoveredStop = undefined;
         state.observedTurns.clear();
         spawns.clear();
+        backgroundProcesses.clear();
         childThreads.clear();
         state.turnOrdinals.clear();
         state.childSessions.clear();
@@ -2937,6 +2980,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         appThreadId: ensureInput.threadId,
         nativeThreadRef: nativeRef(nativeThreadId),
         status: state.activeTurn ? "active" : "idle",
+        pendingBackgroundTasks: backgroundProcesses.tasks(),
         updatedAt,
       };
       const runningTurn = nativeTurns.find((turn) => turn.status === "in_progress");
@@ -2975,6 +3019,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         driver: VIBE_PROVIDER,
         providerThread: thread,
       });
+      yield* updateProcesses(nativeState.backgroundProcesses, watermark, true);
       const projectSnapshotEntries = Effect.fnUntraced(function* (nativeTurnId: string) {
         for (const [entryId, entry] of state.entries) {
           if (entry["turnId"] === nativeTurnId && previousSnapshotEntries.has(entryId)) {
@@ -3382,11 +3427,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
       const agentFeedback = turnInput.agentFeedback ?? state.agentFeedback;
       // Leave out the model, which can change between turns; resend when the feedback mode changes.
-      const runtimeInstructions = buildRuntimeInstructions({
-        harness: "Mistral Vibe",
-        agentFeedback,
-        runtimePolicy: turnInput.runtimePolicy,
-      });
+      const runtimeInstructions = [
+        buildRuntimeInstructions({
+          harness: "Mistral Vibe",
+          agentFeedback,
+          runtimePolicy: turnInput.runtimePolicy,
+        }),
+        ...(mcpSession?.capabilities?.has("background-wait")
+          ? [VIBE_BACKGROUND_WAIT_INSTRUCTIONS]
+          : []),
+      ].join("\n\n");
       const endsPlan = !planning && state.mayBePlanning;
       const promptText =
         planning || (endsPlan && !command && mcpSession === undefined)
@@ -3912,6 +3962,57 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       );
     });
 
+    // Interrupting a Vibe turn leaves the commands it started in the background running too.
+    const stopBackgroundProcesses = Effect.suspend(() => {
+      const sessionId = sessionIdOf();
+      const processIds = backgroundProcesses.release();
+      if (sessionId === undefined || processIds.length === 0) return Effect.void;
+      return Effect.forEach(
+        processIds,
+        (processId) =>
+          connection.client
+            .request("session/backgroundProcess/stop", { sessionId, processId })
+            .pipe(
+              Effect.timeout("5 seconds"),
+              Effect.catch((cause) =>
+                Effect.logWarning("Vibe did not confirm stopping a background process", { cause }),
+              ),
+            ),
+        { concurrency: "unbounded", discard: true },
+      ).pipe(
+        Effect.andThen(
+          Effect.suspend(() => (backgroundProcesses.isEmpty() ? Effect.void : publishProcesses())),
+        ),
+      );
+    });
+
+    const awaitBackgroundTasks: ProviderAdapter.ProviderAdapterSessionRuntime["awaitBackgroundTasks"] =
+      Effect.fn("VibeAdapter.awaitBackgroundTasks")(function* ({
+        providerThread,
+        taskIds,
+        awaited,
+        needsUserAction,
+      }) {
+        const sessionId = sessionIdOf();
+        if (providerThread.id !== state.thread?.id || sessionId === undefined)
+          return { matched: [] };
+        // The agent can ask before Vibe's own report of the process it just started is handled.
+        if (taskIds.some((taskId) => !backgroundProcesses.has(taskId))) {
+          yield* connection.client
+            .sessionRead({ sessionId, history: null, turns: { limit: 1 } })
+            .pipe(
+              Effect.timeout("5 seconds"),
+              Effect.flatMap(({ state: current }) =>
+                updateProcesses(current.backgroundProcesses, current.eventId),
+              ),
+              Effect.ignore,
+            );
+        }
+        const matched = backgroundProcesses.mark(taskIds, awaited, needsUserAction === true);
+        if (matched.length > 0) yield* publishProcesses();
+        return { matched };
+      });
+
     const stopSubagent: ProviderAdapter.ProviderAdapterSessionRuntime["stopSubagent"] = Effect.fn(
       "VibeAdapter.stopSubagent",
     )(function* ({ nativeTaskId, providerThread, requestedAt }) {
@@ -4088,7 +4189,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         // A late Stop for an earlier run must not reach the work of a newer one.
         return interruptInput.requestRuntimeRestart === true &&
           (active === undefined || active === interruptInput.providerTurnId)
-          ? Effect.ensuring(stop, interruptSubagents)
+          ? Effect.ensuring(
+              stop,
+              Effect.all([interruptSubagents, stopBackgroundProcesses], {
+                concurrency: "unbounded",
+                discard: true,
+              }),
+            )
           : stop;
       });
 
@@ -4670,9 +4777,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       steerTurn,
       interruptTurn: stopTurn,
       stopSubagent,
+      awaitBackgroundTasks,
       applyRuntimeMode,
       hasPendingBackgroundWork: Effect.sync(
-        () => !connection.closing && (chain !== undefined || hasLiveChild()),
+        () =>
+          !connection.closing &&
+          (chain !== undefined || hasLiveChild() || !backgroundProcesses.isEmpty()),
       ),
       backgroundTasksEndWithProcess: true,
       respondToRuntimeRequest,

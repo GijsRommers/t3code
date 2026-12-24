@@ -482,6 +482,41 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         expect(yield* next()).toEqual({ usedTokens: 10, inputTokens: 8, outputTokens: 2 });
       }),
   );
+  it.effect("retries a failed context window lookup on a later reading without polling", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const vibe = yield* openFakeVibe((method) => {
+        if (method === "session/start")
+          return sessionReply({
+            session: { id: "native-session", contextUsage: { inputTokens: 10 } },
+          });
+        if (method === "session/context/read")
+          return ++reads === 1
+            ? { error: { code: "busy", message: "busy" } }
+            : { result: { breakdown: { contextWindow: 64000 } } };
+        return undefined;
+      });
+      expect(vibe.providerThread.contextUsage?.maxTokens).toBeUndefined();
+      const update = (value: number) =>
+        vibe.notify("session/updated", {
+          patch: [{ op: "replace", path: "/contextUsage/inputTokens", value }],
+        });
+      yield* update(12);
+      yield* vibe.takeEvent(
+        "provider_thread.updated",
+        (e) => e.providerThread.contextUsage?.usedTokens === 12,
+      );
+      expect(reads).toBe(1);
+      yield* TestClock.adjust("30 seconds");
+      yield* update(15);
+      const event = yield* vibe.takeEvent(
+        "provider_thread.updated",
+        (e) => e.providerThread.contextUsage?.maxTokens === 64000,
+      );
+      expect(event.providerThread.contextUsage?.usedTokens).toBe(15);
+      expect(reads).toBe(2);
+    }),
+  );
   it.effect.each(["inspect", "hooks", "interrupt", "confirm"] as const)(
     "preserves the native session when cold goal recovery times out during %s",
     (stage) =>

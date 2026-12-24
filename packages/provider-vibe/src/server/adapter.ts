@@ -26,6 +26,7 @@ import {
 } from "./callbacks.ts";
 import { vibeSlashCommandsFromSkills } from "./catalog.ts";
 import type { VibeSettings } from "../settings.ts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -691,6 +692,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     let contextModel: string | undefined;
     let contextWindow: number | null | undefined;
     let contextVersion = 0;
+    let retryWindowAt = 0;
     const invalidateWindow = () => {
       contextVersion++;
       contextWindow = undefined;
@@ -759,14 +761,20 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
     // The notification reader also delivers RPC replies. Never wait for one in a patch handler.
     const refreshWindow = Effect.fnUntraced(function* (sessionId: string) {
-      if (contextWindow !== undefined || !contextSnapshot()) return;
+      if (typeof contextWindow === "number" || !contextSnapshot()) return;
+      if (contextWindow === null && (yield* Clock.currentTimeMillis) < retryWindowAt) return;
       const version = contextVersion;
       contextWindow = null;
+      retryWindowAt = Infinity;
       yield* fetchWindow(sessionId).pipe(
         Effect.flatMap((limit) =>
           notificationProjectionLock.withPermits(1)(
             Effect.gen(function* () {
-              if (contextVersion !== version || sessionIdOf() !== sessionId || !limit) return;
+              if (contextVersion !== version || sessionIdOf() !== sessionId) return;
+              if (!limit) {
+                retryWindowAt = (yield* Clock.currentTimeMillis) + 30_000;
+                return;
+              }
               contextWindow = limit;
               yield* publishContext();
             }),
@@ -2403,7 +2411,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         for (const child of nativeState.childSessions) yield* recordChildSession(child);
       }
       adoptContext(nativeState.session, watermark);
-      if (contextSnapshot()) contextWindow = yield* fetchWindow(nativeThreadId);
+      if (contextSnapshot()) {
+        contextWindow = yield* fetchWindow(nativeThreadId);
+        if (!contextWindow) retryWindowAt = (yield* Clock.currentTimeMillis) + 30_000;
+      }
       const thread: OrchestrationV2ProviderThread = {
         ...(ensureInput.existingProviderThread ?? {
           id: idAllocator.derive.providerThread({

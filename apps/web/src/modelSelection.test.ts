@@ -153,6 +153,11 @@ describe("instance-scoped model selection", () => {
       availableModel: "auto-smart",
       missingModel: "claude-opus-5-5",
     },
+    {
+      driverName: "vibe",
+      availableModel: "mistral-large",
+      missingModel: "devstral",
+    },
   ])("$driverName catalog gaps", ({ driverName, availableModel, missingModel }) => {
     it("preserves a selected model when a catalog refresh no longer contains it", () => {
       const providers = [

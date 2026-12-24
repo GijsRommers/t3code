@@ -40,6 +40,7 @@ describe("buildVibeEnvironment", () => {
     expect(providers[0]?.api_style).toBe("openai");
     expect(models[0]?.name).toBe("devstral");
     expect(models[0]?.provider).toBe("local");
+    expect(env?.VIBE_ACTIVE_MODEL).toBe(models[0]?.alias);
     expect(env?.HOME).toBe("/home/u");
   });
 });

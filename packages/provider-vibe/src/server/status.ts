@@ -344,7 +344,11 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
           return {
             version,
             smartApprove,
-            models: vibeModelsFromConfig(config, fallbackModels),
+            models: vibeModelsFromConfig(
+              // Vibe's own default needs a Mistral key, which a local setup may not have.
+              settings.localModelEnabled ? { ...config, defaultModelAlias: "local" } : config,
+              fallbackModels,
+            ),
             installed: true,
             account,
           } satisfies VibeProbeResult;

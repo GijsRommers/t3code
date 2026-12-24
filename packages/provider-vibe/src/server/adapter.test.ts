@@ -894,6 +894,126 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("shows Vibe's model retries on one row until they recover, stop or fail the turn", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe();
+      const now = millis(yield* DateTime.now)!;
+      const retrying = (turnId: string, retryAttempt: number, detail = "HTTP 503") =>
+        vibe.notify("session/snapshot", {
+          state: {
+            retrying: {
+              turnId,
+              category: "server_error",
+              detail,
+              retryAt: now + 2_000,
+              retryAttempt,
+            },
+          },
+        });
+      const takeRetry = Effect.map(
+        vibe.takeEvent("turn_item.updated", ({ turnItem }) => turnItem.type === "error"),
+        ({ turnItem }) => turnItem,
+      );
+
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      yield* retrying("another-turn", 7);
+      yield* retrying("turn-1", 1);
+      const first = yield* takeRetry;
+      expect(first).toMatchObject({
+        status: "running",
+        runId: "run-1",
+        nodeId: "root-1",
+        failure: { message: "The model's API is unavailable (HTTP 503).", retryable: true },
+        retry: { attempt: 1, maxAttempts: null, retryDelayMs: 2_000 },
+      });
+      yield* retrying("turn-1", 1);
+      yield* retrying("turn-1", 2, "<html>secret upstream page</html>");
+      expect(yield* takeRetry).toMatchObject({
+        id: first.id,
+        status: "running",
+        failure: { message: "The model's API is unavailable." },
+        retry: { attempt: 2 },
+      });
+      const cleared = vibe.notify("session/snapshot", { state: { retrying: null } });
+      yield* cleared;
+      yield* vibe.notify("history/entryAdded", { entry: assistantMessage("a", "turn-1", "Done") });
+      expect(yield* takeRetry).toMatchObject({ id: first.id, status: "completed" });
+
+      yield* retrying("turn-1", 1);
+      expect(yield* takeRetry).toMatchObject({ status: "running" });
+      yield* cleared;
+      yield* vibe.notify("turn/interrupted", { turn: nativeTurn("turn-1", "interrupted") });
+      expect(yield* takeRetry).toMatchObject({ id: first.id, status: "interrupted" });
+      yield* vibe.takeEvent("turn.terminal");
+
+      yield* vibe.runtime.startTurn(vibe.turnInput(2));
+      yield* retrying("turn-2", 3);
+      yield* takeRetry;
+      yield* cleared;
+      yield* vibe.notify("turn/failed", { turn: nativeTurn("turn-2", "failed") });
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({
+        status: "failed",
+        retry: { attempt: 3 },
+      });
+    }),
+  );
+
+  it.effect("records the prompt offer before it sends a message or sets a goal", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) => {
+        if (method === "initialize") return goalHandshake;
+        if (method !== "session/read") return undefined;
+        const session = { id: "native-session", capabilities: { supportsGoals: true }, loops: [] };
+        return {
+          result: {
+            runtimeGeneration: "generation",
+            state: {
+              session,
+              turns: [],
+              activeCallbacks: [],
+              turnQueue: { items: [], paused: false },
+            },
+          },
+        };
+      });
+      const sent = () =>
+        vibe.seenRequests.filter(({ method }) => method === "turn/start" || method === "goal/set");
+      const input = vibe.turnInput(1);
+      for (const text of ["Fix this layout", "/goal Fix this layout"]) {
+        const refused = yield* Effect.flip(
+          vibe.runtime.startTurn({
+            ...input,
+            message: { ...input.message, text },
+            onPromptOffer: Effect.fail(
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: ProviderDriverKind.make("vibe"),
+                threadId: input.threadId,
+                providerThreadId: input.providerThread.id,
+                runId: input.runId,
+                refusedBeforePrompt: true,
+              }),
+            ),
+          }),
+        );
+        expect(refused).toMatchObject({
+          _tag: "ProviderAdapterTurnStartError",
+          refusedBeforePrompt: true,
+        });
+      }
+      expect(sent()).toEqual([]);
+
+      let sentAtOffer: number | undefined;
+      yield* vibe.runtime.startTurn({
+        ...input,
+        onPromptOffer: Effect.sync(() => {
+          sentAtOffer = sent().length;
+        }),
+      });
+      expect(sentAtOffer).toBe(0);
+      expect(sent()).toHaveLength(1);
+    }),
+  );
+
   it.effect("offers a Vibe prompt suggestion after a completed human turn", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe(
@@ -1101,6 +1221,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
                         ...(methods.includes("session/ready/wait")
                           ? [{ alias: "mistral-5-flash", name: "mistral-5-flash" }]
                           : []),
+                        { alias: "local", name: "devstral-custom" },
                       ],
                     },
                   },
@@ -1155,9 +1276,10 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
           usageLimits: { windows: [{ usedPercent: 12 }] },
         });
         expect(probeSessions).toEqual(["ephemeral", "native-session"]);
-        expect(healthy.models.map((model) => model.slug)).toEqual([
-          "mistral-large-4-0",
-          "mistral-5-flash",
+        expect(healthy.models.map((model) => [model.slug, model.isDefault ?? false])).toEqual([
+          ["mistral-large-4-0", false],
+          ["mistral-5-flash", false],
+          ["local", true],
         ]);
         // The probe still reads 12%, but a live update published during the probe is newer.
         raceLive = {

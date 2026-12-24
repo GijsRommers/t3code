@@ -16,6 +16,7 @@ import type {
   OrchestrationV2Notification,
   OrchestrationV2PlanArtifact,
   OrchestrationV2ProviderGoal,
+  OrchestrationV2ProviderRetry,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
@@ -66,7 +67,10 @@ import {
   makeLatestPromptSampler,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  makeProviderFailure,
+  makeProviderRetryTurnItem,
+} from "@t3tools/provider-core/server/failure";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import { VIBE_RATE_LIMIT_CODE, VIBE_USAGE_LIMIT_CODE } from "@t3tools/shared/usageLimits";
 import { exhaustedVibeAllowance } from "./usageLimits.ts";
@@ -149,6 +153,7 @@ export interface VibeAdapterOptions {
 const decodeRuntimeSkills = Schema.decodeUnknownOption(Schema.Array(VibeAppServer.SkillSummary));
 const decodeNativeSessionState = Schema.decodeUnknownOption(VibeAppServer.PublicSessionState);
 const MAX_SETTLED_HISTORY_ENTRIES = 512;
+const FAILURE_ITEM_ORDINAL = 1;
 
 type VibeClient = VibeAppServer.VibeAppServerClient;
 
@@ -208,6 +213,44 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
     class: "provider_error",
     code: typeof code === "number" || typeof code === "string" ? String(code) : null,
   });
+}
+
+interface ProviderRetry {
+  readonly failure: ReturnType<typeof makeProviderFailure>;
+  readonly retry: OrchestrationV2ProviderRetry;
+  readonly startedAt: DateTime.Utc;
+  /** Vibe stopped retrying, which it also reports just before a stopped or failed turn ends. */
+  cleared?: boolean;
+}
+
+const VIBE_RETRY_MESSAGES: Record<string, string> = {
+  rate_limited: "The model is limiting requests",
+  server_error: "The model's API is unavailable",
+  timed_out: "The model did not answer in time",
+  connection: "Vibe lost its connection to the model",
+};
+
+function vibeRetry(retrying: Record<string, unknown>, now: DateTime.Utc) {
+  const { category, detail, retryAt, retryAttempt } = retrying;
+  // Vibe's detail can hold raw server text, so show only a bare HTTP status.
+  const status =
+    typeof detail === "string" && /^HTTP \d{3}$/.test(detail.trim()) ? ` (${detail.trim()})` : "";
+  const connection = category === "connection" || category === "timed_out";
+  return {
+    failure: makeProviderFailure({
+      message: `${VIBE_RETRY_MESSAGES[String(category)] ?? "The model request failed"}${status}.`,
+      class: connection ? "transport_error" : "provider_error",
+      retryable: true,
+    }),
+    retry: {
+      attempt: typeof retryAttempt === "number" ? Math.max(1, Math.trunc(retryAttempt)) : 1,
+      maxAttempts: null,
+      retryDelayMs:
+        typeof retryAt === "number"
+          ? Math.max(0, Math.trunc(retryAt - DateTime.toEpochMillis(now)))
+          : null,
+    },
+  };
 }
 
 interface RunIdentity {
@@ -316,6 +359,7 @@ interface AdapterState {
         readonly run: RunIdentity | undefined;
         readonly runOrdinal: number;
         readonly input?: ProviderAdapter.ProviderAdapterTurnInput;
+        providerRetry?: ProviderRetry;
         proposal?: Omit<Extract<OrchestrationV2PlanArtifact, { kind: "proposed_plan" }>, "status">;
       }
     | undefined;
@@ -484,6 +528,56 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           ? undefined
           : { client, scope, sessionId, providerThreadId: state.thread.id };
       },
+    });
+
+    const emitProviderRetry = Effect.fnUntraced(function* (
+      turn: NonNullable<AdapterState["activeTurn"]>,
+      status: "running" | "completed" | "interrupted" | "cancelled",
+      updatedAt: DateTime.Utc,
+    ) {
+      if (!turn.providerRetry) return;
+      yield* emit({
+        type: "turn_item.updated",
+        driver: VIBE_PROVIDER,
+        turnItem: makeProviderRetryTurnItem({
+          ...turn.providerRetry,
+          driver: VIBE_PROVIDER,
+          threadId: input.threadId,
+          runId: turn.run?.runId ?? null,
+          nodeId: turn.providerTurn.nodeId,
+          providerThreadId: turn.providerTurn.providerThreadId,
+          providerTurnId: turn.providerTurn.id,
+          itemOrdinal: FAILURE_ITEM_ORDINAL,
+          status,
+          updatedAt,
+        }),
+      });
+      if (status !== "running") delete turn.providerRetry;
+    });
+
+    const updateProviderRetry = Effect.fnUntraced(function* (retrying: unknown) {
+      const turn = state.activeTurn;
+      if (!turn || retrying === undefined) return;
+      const reported = asRecord(retrying);
+      if (!reported) {
+        if (turn.providerRetry) turn.providerRetry.cleared = true;
+        return;
+      }
+      if (reported["turnId"] !== turn.nativeTurnId) return;
+      const now = yield* DateTime.now;
+      const next = vibeRetry(reported, now);
+      // Vibe repeats a pending retry in every snapshot.
+      if (!turn.providerRetry?.cleared && turn.providerRetry?.retry.attempt === next.retry.attempt)
+        return;
+      turn.providerRetry = { ...next, startedAt: turn.providerRetry?.startedAt ?? now };
+      yield* emitProviderRetry(turn, "running", now);
+    });
+
+    const recoverProviderRetry = Effect.fnUntraced(function* (entry: Record<string, unknown>) {
+      const turn = state.activeTurn;
+      if (!turn?.providerRetry?.cleared) return;
+      if (entry["turnId"] !== turn.nativeTurnId || entry["role"] === "user") return;
+      yield* emitProviderRetry(turn, "completed", yield* DateTime.now);
     });
 
     const cancelCallback = Effect.fnUntraced(function* (
@@ -1619,10 +1713,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       }
       if (method === "session/snapshot") {
         const eventId = record["eventId"];
+        const snapshot = asRecord(record["state"]);
         yield* updateProcesses(
-          asRecord(record["state"])?.["backgroundProcesses"],
+          snapshot?.["backgroundProcesses"],
           typeof eventId === "number" ? eventId : undefined,
         );
+        yield* updateProviderRetry(snapshot?.["retrying"]);
         return;
       }
       if (method === "session/childSessionUpdated") {
@@ -1844,6 +1940,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           rememberHistoryEntry(entryId, finalEntry);
           yield* projectHistoryEntry(finalEntry, entryId, input.threadId);
         }
+        const { providerRetry } = tracked;
+        // A failed turn's terminal settles the same row.
+        if (terminalStatus !== "failed")
+          yield* emitProviderRetry(tracked, terminalStatus, completedAt);
         if (tracked.proposal) {
           yield* emit({
             type: "plan.updated",
@@ -1916,7 +2016,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             ? {
                 status: terminalStatus,
                 failure: vibeTurnFailure(turn?.["error"]),
-                failureItemOrdinal: 1,
+                failureItemOrdinal: FAILURE_ITEM_ORDINAL,
+                ...(providerRetry && {
+                  retry: providerRetry.retry,
+                  retryStartedAt: providerRetry.startedAt,
+                }),
               }
             : { status: terminalStatus, failure: null }),
         });
@@ -1963,6 +2067,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const previous = state.entries.get(nativeItemId);
         rememberHistoryEntry(nativeItemId, entry, historyEventId);
         markWakesRead(entry);
+        yield* recoverProviderRetry(entry);
         yield* projectHistoryEntry(entry, nativeItemId, input.threadId, { previous });
         return;
       }
@@ -1980,6 +2085,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const patched = applyVibeHistoryPatch(stored, patch);
         rememberHistoryEntry(entryId, patched, historyEventId);
         markWakesRead(patched);
+        yield* recoverProviderRetry(patched);
         yield* projectHistoryEntry(patched, entryId, input.threadId, { previous: stored, patch });
         return;
       }
@@ -3610,6 +3716,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           return yield* adapterError(
             "Finish queued work and remove scheduled Vibe loops before starting a goal.",
           );
+        if (command.type !== "pause") yield* turnInput.onPromptOffer ?? Effect.void;
         const gate = yield* Deferred.make<void>();
         activating = gate;
         const release = Effect.suspend(() => {
@@ -3671,6 +3778,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         );
         return;
       }
+      yield* turnInput.onPromptOffer ?? Effect.void;
       state.startingRun = startingRun;
       state.startingInput = turnInput;
       const startingConnection = connection;

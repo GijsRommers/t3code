@@ -548,6 +548,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                   : {}),
               }
             : projected;
+        if (turnItem?.type === "compaction" && turnItem.status === "completed") {
+          state.instructionsDelivered = { orchestration: false, device: false, browser: false };
+        }
         if (turnItem?.type === "todo_list" && turnItem.nodeId) {
           yield* emit({
             type: "plan.updated",
@@ -564,9 +567,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               steps: turnItem.steps,
             },
           });
-        }
-        if (turnItem?.type === "compaction" && turnItem.status === "completed") {
-          state.instructionsDelivered = { orchestration: false, device: false, browser: false };
         }
         if (turnItem?.type === "command_execution" && turnItem.completedAt === null) {
           const { output, ...lifecycle } = turnItem;

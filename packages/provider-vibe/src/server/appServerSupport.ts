@@ -297,6 +297,16 @@ export class VibeFullAccessUnavailableError extends Schema.TaggedError<VibeFullA
   }
 }
 
+/** T3's own words for why a mode can't be used, so they may be shown. */
+export class VibeModeUnavailableError extends Schema.TaggedError<VibeModeUnavailableError>()(
+  "VibeModeUnavailableError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
 export class VibeModelUnavailableError extends Schema.TaggedError<VibeModelUnavailableError>()(
   "VibeModelUnavailableError",
   {

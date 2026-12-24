@@ -154,6 +154,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
   const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
   let processCount = 0;
   let turnCount = 0;
+  let agentConfig: { agent?: string; autoApprove?: boolean } = {};
   const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
@@ -190,6 +191,9 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
               seenRequests.push({ method, params, process });
+              if (method === "session/start" || method === "session/resume") {
+                agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
+              }
               yield* Queue.offer(requests, { method, params });
               const custom = reply(method, params);
               if (custom !== undefined) {
@@ -206,7 +210,11 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
               let result: unknown = {};
               if (method === "initialize")
                 result = { serverInfo: { name: "vibe-app-server", version: "3.1.0" } };
-              if (method === "runtime/read") result = { runtime: { bypassToolPermissions: true } };
+              if (method === "runtime/read") {
+                const bypassToolPermissions = agentConfig.autoApprove === true;
+                const name = bypassToolPermissions ? "auto-approve" : agentConfig.agent;
+                result = { runtime: { bypassToolPermissions, activeApprovalPolicy: { name } } };
+              }
               if (method === "session/start" || method === "session/resume") {
                 const agentConfig = params["agentConfig"] as { cwd?: string } | undefined;
                 result = { state: { session: { id: "native-session", cwd: agentConfig?.cwd } } };
@@ -2912,58 +2920,71 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
-  it.effect("blocks the prompt until Vibe confirms a change in permissions", () =>
+  it.effect("refuses a mode that Vibe's own settings overrule and keeps the conversation", () =>
     Effect.gen(function* () {
-      let confirmed = false;
+      let overruled = false;
       const vibe = yield* openFakeVibe((method) =>
-        method === "session/approvalPolicy/update"
+        method === "runtime/read" && overruled
           ? {
               result: {
-                runtime: {
-                  activeApprovalPolicy: { name: "ask" },
-                  bypassToolPermissions: !confirmed,
-                },
+                runtime: { bypassToolPermissions: true, activeApprovalPolicy: { name: "ask" } },
               },
             }
           : undefined,
       );
-      const next = {
-        ...vibe.turnInput(1),
-        runtimePolicy: { ...vibe.runtimePolicy, runtimeMode: "approval-required" as const },
-      };
-      expect((yield* Effect.flip(vibe.runtime.startTurn(next)))._tag).toBe(
-        "ProviderAdapterProtocolError",
-      );
-      expect(vibe.seenRequests.some(({ method }) => method === "turn/start")).toBe(false);
-      confirmed = true;
-      yield* vibe.runtime.startTurn(next);
-      expect(yield* vibe.takeRequest("session/approvalPolicy/update")).toMatchObject({
-        approvalPolicy: "ask",
-      });
+      const { providerThread } = vibe;
+      const runtimePolicy = { ...vibe.runtimePolicy, runtimeMode: "approval-required" as const };
+      overruled = true;
       expect(
-        vibe.seenRequests.filter(({ method }) => method === "session/approvalPolicy/update"),
-      ).toHaveLength(2);
+        yield* Effect.flip(vibe.runtime.resumeThread({ providerThread, runtimePolicy })),
+      ).toMatchObject({
+        _tag: "ProviderAdapterThreadInUseError",
+        detail: expect.stringContaining("bypass_tool_permissions"),
+      });
+      overruled = false;
+      yield* vibe.runtime.resumeThread({ providerThread, runtimePolicy });
     }),
   );
 
-  it.effect("restricts Plan mode and restores normal tools when implementing", () =>
+  it.effect("plans in a new process without T3 tools and says when Plan mode ends", () =>
     Effect.gen(function* () {
       let planning = false;
+      let bypass = false;
       const vibe = yield* openFakeVibe((method, params) => {
-        if (method === "session/resume")
+        if (method === "session/start" || method === "session/resume")
           planning = Object.hasOwn(params["agentConfig"] as object, "enabledTools");
         if (method === "runtime/read" && planning)
           return {
-            result: { runtime: { bypassToolPermissions: false, tools: [{ name: "read_file" }] } },
+            result: { runtime: { bypassToolPermissions: bypass, tools: [{ name: "read_file" }] } },
           };
         return undefined;
       });
-      const { runtime, turnInput, notify, takeEvent, takeRequest } = vibe;
-      yield* runtime.startTurn({
-        ...turnInput(1),
-        runtimePolicy: { ...vibe.runtimePolicy, interactionMode: "plan" },
+      const { runtime, turnInput, notify, takeEvent, takeRequest, seenRequests } = vibe;
+      const plan = { ...vibe.runtimePolicy, interactionMode: "plan" as const };
+      // The orchestrator reloads the thread before a turn whose policy changed.
+      const run = Effect.fnUntraced(function* (
+        ordinal: number,
+        runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+      ) {
+        yield* runtime.resumeThread({ providerThread: vibe.providerThread, runtimePolicy });
+        yield* runtime.startTurn({ ...turnInput(ordinal), runtimePolicy });
+        return JSON.stringify((yield* takeRequest("turn/start"))["message"]);
       });
-      expect(yield* takeRequest("session/resume")).toMatchObject({
+      const finish = Effect.fnUntraced(function* (ordinal: number) {
+        yield* notify("turn/completed", { turn: { id: `turn-${ordinal}`, status: "completed" } });
+        yield* takeEvent("turn.terminal");
+      });
+      const opened = () => seenRequests.findLast(({ method }) => method === "session/resume")!;
+
+      yield* runtime.startTurn(turnInput(1));
+      yield* takeRequest("turn/start");
+      yield* finish(1);
+      const normalProcess = seenRequests.at(-1)!.process;
+
+      expect(yield* run(2, plan)).toContain("interaction mode: Plan");
+      const planOpen = opened();
+      expect(planOpen.process).toBeGreaterThan(normalProcess);
+      expect(planOpen.params).toMatchObject({
         agentConfig: {
           agent: "ask",
           autoApprove: false,
@@ -2972,7 +2993,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         },
       });
       yield* notify("history/entryAdded", {
-        entry: assistantMessage("proposal", "turn-1", "Proposed change", "in_progress"),
+        entry: assistantMessage("proposal", "turn-2", "Proposed change", "in_progress"),
       });
       const draft = (yield* takeEvent("plan.updated")).plan;
       expect(draft).toMatchObject({
@@ -2980,17 +3001,23 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         status: "draft",
         markdown: "Proposed change",
       });
-      yield* notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      yield* notify("turn/completed", { turn: { id: "turn-2", status: "completed" } });
       yield* takeEvent(
         "plan.updated",
         (event) => event.plan.id === draft.id && event.plan.status === "active",
       );
       yield* takeEvent("turn.terminal");
-      yield* runtime.startTurn(turnInput(2));
-      expect(planning).toBe(false);
-      expect(yield* takeRequest("session/resume")).toMatchObject({
-        agentConfig: { autoApprove: true },
-      });
+
+      expect(yield* run(3, vibe.runtimePolicy)).toContain("interaction mode: Default");
+      expect(opened().process).toBeGreaterThan(planOpen.process);
+      expect(opened().params).toMatchObject({ agentConfig: { autoApprove: true } });
+      yield* finish(3);
+      expect(yield* run(4, vibe.runtimePolicy)).not.toContain("interaction mode");
+      yield* finish(4);
+
+      // Replacing the native session would drop the conversation, so the failure must not ask for it.
+      bypass = true;
+      expect((yield* Effect.flip(run(5, plan)))._tag).toBe("ProviderAdapterThreadInUseError");
     }),
   );
 

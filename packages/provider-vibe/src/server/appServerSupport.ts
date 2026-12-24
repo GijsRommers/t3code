@@ -297,6 +297,16 @@ export class VibeFullAccessUnavailableError extends Schema.TaggedError<VibeFullA
   }
 }
 
+/** T3's own words for why a mode can't be used, so they may be shown. */
+export class VibeModeUnavailableError extends Schema.TaggedError<VibeModeUnavailableError>()(
+  "VibeModeUnavailableError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
 export class VibeModelUnavailableError extends Schema.TaggedError<VibeModelUnavailableError>()(
   "VibeModelUnavailableError",
   {
@@ -427,6 +437,7 @@ export const isUntrustedVibeFolder = Effect.fn("VibeAppServer.isUntrustedFolder"
 });
 
 export const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
+export const VIBE_PLAN_TOOLS = [...VIBE_REVIEW_TOOLS, "ask_user_question"];
 
 export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(function* (
   client: VibeAppServer.VibeAppServerClient,

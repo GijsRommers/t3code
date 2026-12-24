@@ -36,7 +36,7 @@ export const VibeProviderCapabilities = {
     streamsAssistantText: true,
     streamsReasoning: true,
     streamsToolOutput: true,
-    streamsPlanText: false,
+    streamsPlanText: true,
     emitsMessageCompleted: true,
   },
   tools: {
@@ -59,9 +59,9 @@ export const VibeProviderCapabilities = {
   planning: {
     emitsPlanUpdated: true,
     emitsTodoList: true,
-    emitsProposedPlan: false,
+    emitsProposedPlan: true,
     supportsStructuredQuestions: true,
-    planDeltasHaveItemIds: false,
+    planDeltasHaveItemIds: true,
   },
   subagents: {
     supportsSubagents: true,

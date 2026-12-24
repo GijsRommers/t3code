@@ -9,6 +9,8 @@ To use a local model, enable **Use a local model** and enter the OpenAI-compatib
 
 ## Working in a thread
 
+In **Plan** mode, Vibe can only read files, search and ask you questions. It has no shell, edit or MCP tools until you switch back to implement the plan. Goals can't start in Plan mode.
+
 Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` followed by an objective to start a goal on versions that support it. Use `/goal pause`, `/goal resume`, or `/goal clear` to manage it.
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).

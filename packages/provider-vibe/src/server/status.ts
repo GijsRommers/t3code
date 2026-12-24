@@ -32,7 +32,7 @@ import { accountViewToUsageLimits } from "./usageLimits.ts";
 const VIBE_PRESENTATION = {
   displayName: "Vibe",
   badgeLabel: "Early Access",
-  showInteractionModeToggle: false,
+  showInteractionModeToggle: true,
   supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"] as const,
 } as const;
 

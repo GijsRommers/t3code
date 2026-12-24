@@ -113,6 +113,7 @@ import {
   vibeEffectSettled,
   vibeHistoryTurnItem,
 } from "./historyItems.ts";
+import { makeVibeMcpAppCaptures, makeVibeMcpAppRequests } from "./mcpApps.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";
 
 // Resume needs a visible native user entry as a rewind anchor. The display
@@ -325,7 +326,7 @@ interface AdapterState {
     string,
     { readonly itemNativeId: string; readonly summary?: string | undefined }
   >;
-  /** Terminals held back while a steer, callback reply or history reload is in flight, by native turn id. */
+  /** Terminals held back while a steer, callback reply, history reload or app read is in flight, by native turn id. */
   deferredTerminals: Map<
     string,
     {
@@ -410,6 +411,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         capabilities: {
           callbackKinds: ["approval", "user_input"],
           childSessionEvents: true,
+          mcpServerApps: true,
           ...(interactive
             ? { todoPlan: true, clientHooks: ["hooks/invoke"], clientHookDefinitions: goalHooks }
             : {}),
@@ -444,6 +446,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       instanceId: options.instanceId,
       derive: idAllocator.derive,
       emit,
+    });
+
+    const mcpAppCaptures = makeVibeMcpAppCaptures({
+      snapshotMcpApp: host.snapshotMcpApp,
+      emit,
+      onSettled: Effect.suspend(() => flushDeferredTerminal),
     });
 
     const cancelCallback = Effect.fnUntraced(function* (
@@ -908,6 +916,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               ...(appended ? {} : { replace: true as const }),
             });
           }
+          return;
+        }
+        if (turnItem?.type === "dynamic_tool") {
+          yield* mcpAppCaptures.publish({
+            turnItem,
+            entry,
+            client: connection.client,
+            sessionId: sessionIdOf(),
+            scope: connection.scope,
+          });
           return;
         }
         if (turnItem) yield* emit({ type: "turn_item.updated", driver: VIBE_PROVIDER, turnItem });
@@ -1685,6 +1703,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (
           state.steering > 0 ||
           historyReloads.size > 0 ||
+          mcpAppCaptures.pending() ||
           [...state.callbackByRequest.values()].some(
             (pending) =>
               (pending.responding || chain?.turnId === nativeTurnId) &&
@@ -4012,7 +4031,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const stopTurn: typeof interruptTurn = (interruptInput) =>
       Effect.suspend(() => {
         const active = state.activeTurn?.providerTurn.id;
-        const stop = interruptTurn(interruptInput);
+        const stop =
+          active === interruptInput.providerTurnId
+            ? Effect.andThen(mcpAppCaptures.cancel, interruptTurn(interruptInput))
+            : interruptTurn(interruptInput);
         // A late Stop for an earlier run must not reach the work of a newer one.
         return interruptInput.requestRuntimeRestart === true &&
           (active === undefined || active === interruptInput.providerTurnId)
@@ -4603,6 +4625,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       ),
       backgroundTasksEndWithProcess: true,
       respondToRuntimeRequest,
+      mcpApps: makeVibeMcpAppRequests((providerThread) =>
+        connection.closing ||
+        connection.attachedSessionId === undefined ||
+        providerThread.id !== state.thread?.id
+          ? undefined
+          : { client: connection.client, sessionId: connection.attachedSessionId },
+      ),
       readThreadSnapshot,
       rollbackThread,
       forkThread,

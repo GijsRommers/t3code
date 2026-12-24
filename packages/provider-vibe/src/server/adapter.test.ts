@@ -2472,6 +2472,81 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect("adds an MCP server's app to its tool call before the turn ends", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const vibe = yield* openFakeVibe((method, params) =>
+        method !== "session/mcpApp/readResource"
+          ? undefined
+          : params["uri"] === "ui://docs/broken"
+            ? { error: { code: "internal_error", message: "Server failed" } }
+            : {
+                notifications: [
+                  notification("turn/completed", { turn: nativeTurn("turn-1", "completed") }),
+                ],
+                result: { contents: [{ uri: params["uri"] }] },
+              },
+      ).pipe(
+        Effect.provideService(ProviderHost.ProviderHost, {
+          ...host,
+          snapshotMcpApp: ({ server, tool, resourceUri }) =>
+            Effect.succeed({ attachmentId: "stored-html", server, tool, resourceUri }),
+        }),
+      );
+      const { notify, takeEvent, takeRequest } = vibe;
+      yield* vibe.runtime.startTurn(vibe.turnInput(1));
+      const runTool = (id: string) =>
+        notify("history/entryAdded", {
+          entry: {
+            id,
+            turnId: "turn-1",
+            type: "effect",
+            detail: {
+              kind: "tool",
+              toolName: `mcp_docs.${id}`,
+              mcpApp: { kind: "mcp_server", server: "docs", resourceUri: `ui://docs/${id}` },
+            },
+            state: {
+              status: "completed",
+              outputText: "Found",
+              output: {
+                content: [{ type: "text", text: "Found" }],
+                structured_content: { hits: 1 },
+                _meta: { approval: { approvalSource: "auto" }, page: 2 },
+              },
+            },
+          },
+        });
+      const nextTool = takeEvent(
+        "turn_item.updated",
+        (event) => event.turnItem.type === "dynamic_tool",
+      ).pipe(Effect.map(({ turnItem }) => turnItem));
+
+      yield* runTool("broken");
+      expect(yield* nextTool).toMatchObject({ toolName: "mcp__docs__broken", output: "Found" });
+      yield* runTool("search");
+      expect(yield* nextTool).toMatchObject({ toolName: "mcp__docs__search", output: "Found" });
+      yield* takeRequest("session/mcpApp/readResource");
+      expect(yield* takeRequest("session/mcpApp/readResource")).toEqual({
+        sessionId: "native-session",
+        server: "docs",
+        uri: "ui://docs/search",
+      });
+      expect(yield* nextTool).toMatchObject({
+        toolName: "mcp__docs__search",
+        output: {
+          t3McpApp: { attachmentId: "stored-html", server: "docs", tool: "search" },
+          result: {
+            content: [{ type: "text", text: "Found" }],
+            structuredContent: { hits: 1 },
+            _meta: { page: 2 },
+          },
+        },
+      });
+      yield* takeEvent("turn.terminal");
+    }),
+  );
+
   it.effect("keeps native Vibe child updates and late results on one spawn item", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe();

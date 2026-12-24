@@ -63,12 +63,22 @@ const make = Effect.gen(function* () {
 
   const fail = (threadId: ThreadId, reason: McpAppRequestError["reason"], cause?: unknown) =>
     new McpAppRequestError({ threadId, reason, ...(cause === undefined ? {} : { cause }) });
-  const adapterFailure = (threadId: ThreadId) => (cause: ProviderAdapter.ProviderAdapterError) =>
-    fail(
-      threadId,
-      cause._tag === "ProviderAdapterSessionStoppedError" ? "session-stopped" : "request-failed",
-      cause,
-    );
+  const adapterFailure =
+    (threadId: ThreadId) =>
+    (
+      cause:
+        | ProviderAdapter.ProviderAdapterError
+        | ProviderAdapter.ProviderAdapterMcpToolRefusedError,
+    ) =>
+      fail(
+        threadId,
+        cause._tag === "ProviderAdapterSessionStoppedError"
+          ? "session-stopped"
+          : cause._tag === "ProviderAdapterMcpToolRefusedError"
+            ? "tool-not-callable"
+            : "request-failed",
+        cause,
+      );
 
   const resolveApp = Effect.fn("McpAppRequests.resolveApp")(function* (input: {
     readonly threadId: ThreadId;
@@ -113,17 +123,22 @@ const make = Effect.gen(function* () {
   const findTool = Effect.fn("McpAppRequests.findTool")(function* (
     threadId: ThreadId,
     resolved: Effect.Success<ReturnType<typeof resolve>>,
+    listTools: NonNullable<ProviderAdapter.ProviderAdapterMcpApps["listTools"]>,
     name: string,
   ) {
-    const tools = yield* resolved.mcpApps
-      .listTools({ providerThread: resolved.providerThread, server: resolved.app.server })
-      .pipe(Effect.mapError(adapterFailure(threadId)));
+    const tools = yield* listTools({
+      providerThread: resolved.providerThread,
+      server: resolved.app.server,
+    }).pipe(Effect.mapError(adapterFailure(threadId)));
     return tools.find((tool) => tool.name === name);
   });
 
   const toolInfo = Effect.fn("McpAppRequests.toolInfo")(function* (input: McpAppToolInfoInput) {
     const resolved = yield* resolve(input);
-    const tool = yield* findTool(input.threadId, resolved, input.name);
+    const { listTools } = resolved.mcpApps;
+    // Unknown is not read-only, so clients ask first; the provider refuses what the app may not call.
+    if (listTools === undefined) return { callable: true, readOnly: false };
+    const tool = yield* findTool(input.threadId, resolved, listTools, input.name);
     const title = tool === undefined ? undefined : toolTitle(tool);
     return {
       callable: tool !== undefined && mcpAppToolCallableByApp(tool._meta),
@@ -136,9 +151,12 @@ const make = Effect.gen(function* () {
   const callTool = Effect.fn("McpAppRequests.callTool")(function* (input: McpAppCallToolInput) {
     const resolved = yield* resolve(input);
     // Enforce hidden-tool restrictions server-side; client checks cannot enforce the spec.
-    const tool = yield* findTool(input.threadId, resolved, input.name);
-    if (tool === undefined || !mcpAppToolCallableByApp(tool._meta)) {
-      return yield* fail(input.threadId, "tool-not-callable");
+    const { listTools } = resolved.mcpApps;
+    if (listTools !== undefined) {
+      const tool = yield* findTool(input.threadId, resolved, listTools, input.name);
+      if (tool === undefined || !mcpAppToolCallableByApp(tool._meta)) {
+        return yield* fail(input.threadId, "tool-not-callable");
+      }
     }
     return yield* resolved.mcpApps
       .callTool({

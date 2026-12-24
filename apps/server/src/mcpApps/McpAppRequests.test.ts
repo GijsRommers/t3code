@@ -264,6 +264,31 @@ describe("McpAppRequests", () => {
     }).pipe(Effect.provide(makeLayer({ mcpApps })));
   });
 
+  it.effect("leaves the check to a provider that cannot list tools, and asks before calls", () => {
+    const { calls, mcpApps } = makeMcpApps();
+    const withoutList: ProviderAdapter.ProviderAdapterMcpApps = {
+      readResource: mcpApps.readResource,
+      callTool: (input) =>
+        input.tool === "model_only"
+          ? Effect.fail(new ProviderAdapter.ProviderAdapterMcpToolRefusedError({ driver }))
+          : mcpApps.callTool(input),
+    };
+    return Effect.gen(function* () {
+      yield* seedAppThread();
+      const requests = yield* McpAppRequests.McpAppRequests;
+      assert.deepEqual(yield* requests.toolInfo({ threadId, itemId, name: "refresh" }), {
+        callable: true,
+        readOnly: false,
+      });
+      yield* requests.callTool({ threadId, itemId, name: "refresh", arguments: {} });
+      assert.deepEqual(calls, [{ server: "weather", tool: "refresh" }]);
+      assert.equal(
+        yield* reason(requests.callTool({ threadId, itemId, name: "model_only", arguments: {} })),
+        "tool-not-callable",
+      );
+    }).pipe(Effect.provide(makeLayer({ mcpApps: withoutList })));
+  });
+
   it.effect("keeps each app's latest model context, without a live session", () =>
     Effect.gen(function* () {
       yield* seedAppThread({ live: false });

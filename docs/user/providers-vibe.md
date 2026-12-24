@@ -19,6 +19,8 @@ Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` 
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. If Vibe starts its own subagents instead, open one to follow its work or stop it without stopping the rest. When one finishes after Vibe's turn has ended, the thread continues with its result. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
+On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from the MCP servers in your Vibe configuration appear below their tool calls. T3 Code asks before each tool an app runs, because Vibe doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
+
 ## Usage and voice
 
 Use `/usage` to check your monthly allowance and any weekly cap. If both are exhausted, the later reset determines when work can resume. If Vibe reports a limit and a future reset time, choose **Resume at reset** to retry automatically or **Snooze until reset** to hide the thread until then. A temporary rate limit usually clears sooner. Wait briefly and try again.

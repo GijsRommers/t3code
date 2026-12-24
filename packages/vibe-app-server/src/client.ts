@@ -287,6 +287,15 @@ const GoalGetResult = Schema.Struct({
 });
 const GoalSetResult = Schema.Struct({ goal: PublicGoal });
 const GoalClearResult = Schema.Struct({ cleared: Schema.Boolean });
+const McpAppCallToolResult = Schema.Struct({
+  result: Schema.Struct({
+    content: Schema.Array(Schema.Unknown),
+    structuredContent: Schema.optionalKey(Schema.Unknown),
+    isError: Schema.optionalKey(Schema.Boolean),
+    _meta: Schema.optionalKey(Schema.Unknown),
+  }),
+});
+const McpAppReadResourceResult = Schema.Struct({ contents: Schema.Array(Schema.Unknown) });
 const VoiceTranscribeStartResult = Schema.Struct({
   ok: Schema.Boolean,
   error: Schema.optional(Schema.NullOr(Schema.String)),
@@ -467,6 +476,18 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       idempotencyKey?: string | undefined;
       expectedGoalId: string;
     }) => typed("goal/clear", GoalClearResult, input),
+    mcpAppCallTool: (input: {
+      sessionId: string;
+      server: string;
+      toolName: string;
+      arguments: Record<string, unknown>;
+    }) =>
+      Effect.map(
+        typed("session/mcpApp/callTool", McpAppCallToolResult, input),
+        ({ result }) => result,
+      ),
+    mcpAppReadResource: (input: { sessionId: string; server: string; uri: string }) =>
+      typed("session/mcpApp/readResource", McpAppReadResourceResult, input),
     voiceTranscribeStart: (input: { sessionId: string; language?: string | undefined }) =>
       typed("voice/transcribeStart", VoiceTranscribeStartResult, {
         sessionId: input.sessionId,

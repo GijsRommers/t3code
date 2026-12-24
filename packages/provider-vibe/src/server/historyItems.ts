@@ -7,9 +7,12 @@ import type {
   OrchestrationV2WebSearchResult,
 } from "@t3tools/contracts/orchestrationV2";
 
+import { claudeMcpToolName, MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
+import { vibeMcpApp } from "./mcpApps.ts";
 import { asRecord, nonBlank } from "./record.ts";
 
 type HistoryItemBase = Omit<
@@ -187,8 +190,11 @@ export function vibeHistoryTurnItem(
   const state = asRecord(entry["state"]);
   const input = asRecord(detail?.["input"]);
   // Vibe names MCP tools `mcp_<server>.<tool>`; T3's tool labels expect `mcp__<server>__<tool>`.
-  const toolName =
-    nonBlank(detail?.["toolName"])?.replace(/^mcp_([^.]+)\.(.+)$/, "mcp__$1__$2") ?? null;
+  // A call with an app keeps the server's real name, which clients match the app against.
+  const app = vibeMcpApp(entry);
+  const toolName = app
+    ? claudeMcpToolName(app.server, app.tool)
+    : (nonBlank(detail?.["toolName"])?.replace(/^mcp_([^.]+)\.(.+)$/, "mcp__$1__$2") ?? null);
   const status = EFFECT_STATUS[nonBlank(state?.["status"]) ?? ""] ?? "running";
   const title =
     nonBlank(asRecord(detail?.["display"])?.["summary"]) ?? nonBlank(entry["title"]) ?? null;
@@ -316,6 +322,14 @@ export function vibeHistoryTurnItem(
     type: "dynamic_tool",
     toolName,
     input: detail?.["input"] ?? null,
-    ...(output === undefined ? {} : { output }),
+    // Only the adapter writes app references: a tool's own output must not read as one.
+    ...(output === undefined
+      ? {}
+      : {
+          output:
+            compactDynamicToolOutput(output)?.[MCP_APP_OUTPUT_KEY] === undefined
+              ? output
+              : { result: output },
+        }),
   };
 }

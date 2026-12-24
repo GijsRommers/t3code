@@ -367,6 +367,8 @@ export function buildVibeEnvironment(
         output_price: 0,
       },
     ]),
+    // Without a Mistral key, Vibe refuses to open a session on its own default model.
+    VIBE_ACTIVE_MODEL: "local",
   };
 }
 

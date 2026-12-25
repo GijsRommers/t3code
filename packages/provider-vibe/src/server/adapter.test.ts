@@ -167,7 +167,6 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
   const send = (message: object) => Queue.offer(activeStdout, frame(message));
   let processCount = 0;
   let turnCount = 0;
-  let agentConfig: { agent?: string; autoApprove?: boolean } = {};
   const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
@@ -175,6 +174,7 @@ const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
         return yield* realSpawner.spawn(command);
       }
       const process = ++processCount;
+      let agentConfig: { agent?: string; autoApprove?: boolean } = {};
       if (ChildProcess.isStandardCommand(command)) environments.push(command.options.env);
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();

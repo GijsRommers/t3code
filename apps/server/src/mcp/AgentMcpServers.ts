@@ -92,7 +92,7 @@ function found(
   return Option.isSome(decoded) ? { name, transport: decoded.value, ...rest } : undefined;
 }
 
-// The `mcpServers` shape Claude, Cursor (Grok Build), Kiro, Antigravity and fx share.
+// The `mcpServers` shape Claude, Cursor (Grok Build), GitHub Copilot, Kiro, Antigravity and fx share.
 const JSON_ENTRY_KEYS = new Set([
   "type",
   "command",
@@ -292,7 +292,7 @@ const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
 
 const enabledInstances = (
   providerInstances: ProviderInstanceConfigMap,
-  driver: "claudeAgent" | "codex" | "vibe",
+  driver: "claudeAgent" | "codex" | "githubCopilot" | "vibe",
 ) =>
   Object.values(providerInstances).filter(
     (instance) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
@@ -343,6 +343,13 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     const layout = yield* resolveCodexHomeLayout(settings);
     codexFiles.push(path.join(layout.sharedHomePath, "config.toml"));
   }
+  const copilotHome = path.join(home, ".copilot");
+  const copilotFiles = [
+    dir("COPILOT_HOME", ".copilot"),
+    ...enabledInstances(providerInstances, "githubCopilot").map(
+      (instance) => variable(instance, "COPILOT_HOME") || copilotHome,
+    ),
+  ].map((folder) => path.join(folder, "mcp-config.json"));
   const vibeFiles = enabledInstances(providerInstances, "vibe").map((instance) =>
     // T3 passes VIBE_HOME through as written, and Vibe expands `~/` itself.
     path.join(
@@ -377,6 +384,12 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
       path: path.join(home, ".cursor", "mcp.json"),
       parse: parseMcpServersJson,
     },
+    ...unique(copilotFiles).map((file) => ({
+      agent: "GitHub Copilot",
+      driver: ProviderDriverKind.make("githubCopilot"),
+      path: file,
+      parse: parseMcpServersJson,
+    })),
     {
       agent: "Kiro",
       driver: ProviderDriverKind.make("kiro"),

@@ -577,7 +577,7 @@ function ProjectDictionaryRow() {
 function CleanupModelRow() {
   const setting = useSearchableSetting();
   const gt = useGT();
-  const { environment, connectedEnvironments } = useSettingsScope();
+  const { environment, connectedEnvironments, configPending } = useSettingsScope();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
@@ -616,7 +616,11 @@ function CleanupModelRow() {
     selection.model,
   );
   const instanceEntry = instanceEntries.find((entry) => entry.instanceId === selection.instanceId);
-  const modelDisabledReason = useScopedModelDisabledReason(settings, instanceEntries, true);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "speechPostProcessingModelSelection",
+    settings,
+    instanceEntries,
+  );
   const setModel = (next: ReturnType<typeof createModelSelection>) => {
     const reason = modelDisabledReason(next.instanceId, next.model);
     if (reason) {
@@ -639,7 +643,7 @@ function CleanupModelRow() {
       control={
         connectedEnvironments.length === 0 ? (
           <span className="text-sm text-muted-foreground">
-            <T>Connect an environment first.</T>
+            {configPending ? <T>Loading…</T> : <T>Connect an environment first.</T>}
           </span>
         ) : (
           <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[32rem]/settings-row:justify-end">

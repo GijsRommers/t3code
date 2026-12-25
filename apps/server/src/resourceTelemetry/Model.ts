@@ -25,6 +25,7 @@ const PROVIDER_GROUPS = [
   [/cursor/, "cursor"],
   [/opencode/, "opencode"],
   [/grok/, "grok"],
+  [/copilot/, "copilot"],
   [/antigravity|gemini/, "antigravity"],
   [/^vibe$|vibe-app-server/, "vibe"],
 ] as const;

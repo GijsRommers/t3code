@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => ({
     ],
   ]),
 }));
+vi.mock("../../components/EnvironmentMachineSymbol", () => ({
+  EnvironmentMachineSymbol: () => null,
+}));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) =>
     atom === "providers" ? mocks.providers : AsyncResult.success({ readAloud: mocks.settings }),

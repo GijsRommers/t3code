@@ -21,6 +21,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   /** This meter keeps counting after the included allowance is used. */
   informational: Schema.optional(Schema.Literal(true)),
   resetsAt: Schema.optional(IsoDateTime),
+  /** The account keeps working past this limit, at extra cost. */
+  overageAllowed: Schema.optional(Schema.Boolean),
   windowDurationMins: Schema.optional(NonNegativeInt),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;

@@ -221,6 +221,7 @@ const SETTINGS_SEARCH_TERMS = {
     "claude",
     "cursor",
     "opencode",
+    "copilot",
     "mistral vibe",
     msg({ context: "settings search keyword" })`sign in`,
     msg({ context: "settings search keyword" })`login`,
@@ -228,8 +229,10 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`environment variables`,
     msg({ context: "settings search keyword" })`API key`,
     msg({ context: "settings search keyword" })`binary path`,
+    msg({ context: "settings search keyword" })`models`,
   ],
   SettingsEnvironmentSourceControl: [
+    msg("Source control providers"),
     "git",
     msg({ context: "settings search keyword" })`pull requests`,
     msg({ context: "settings search keyword" })`co-authors`,

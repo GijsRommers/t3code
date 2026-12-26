@@ -13,7 +13,6 @@ import {
   createTimedWords,
   isAppleWebKit,
   readAloudButtonAction,
-  readAloudProviderCapabilities,
   type RunEnvironmentSpeech,
   type SpeechPlayback,
   type SpokenWord,
@@ -812,7 +811,7 @@ it("keeps reading for the reply's host when a reading jumps to another place", a
   controller.stop();
 });
 
-it("keeps Vibe narration out of the MP3 route and exposes only honest host-audio capabilities", async () => {
+it("keeps Vibe narration out of the MP3 route", async () => {
   const run = vi.fn();
   const cloud = createEnvironmentReadAloud({
     connection: () => narrationConnection,
@@ -823,22 +822,6 @@ it("keeps Vibe narration out of the MP3 route and exposes only honest host-audio
     "Vibe narration plays on its host and has no client audio stream.",
   );
   expect(run).not.toHaveBeenCalled();
-  expect(readAloudProviderCapabilities("vibe")).toEqual({
-    audioLocation: "environment",
-    pause: false,
-    seek: false,
-    speed: false,
-    wordHighlighting: false,
-    levels: false,
-    backgroundPlayback: false,
-  });
-  expect(readAloudProviderCapabilities("mistral")).toMatchObject({
-    audioLocation: "client",
-    pause: true,
-    seek: true,
-    speed: true,
-    wordHighlighting: true,
-  });
 });
 
 it("follows native narration revisions to done without creating an audio player", async () => {

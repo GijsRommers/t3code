@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type { ConfigView } from "@t3tools/vibe-app-server/client";
 
 import { vibeModelsFromConfig } from "./status.ts";
-import { vibeTurnFailure } from "./adapter.ts";
+import { vibeTurnFailure } from "./turnFailure.ts";
 
 describe("vibeModelsFromConfig", () => {
   it("maps the default model and its advertised thinking levels", () => {

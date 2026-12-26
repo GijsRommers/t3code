@@ -116,7 +116,7 @@ export function makeVibeBackgroundProcesses() {
  * Whether an entry shows a model call that reads whatever ended before it. Vibe applies the same
  * rule in `_process_wake.py`, but only wakes sessions of its own desktop app.
  */
-export function vibeCallsModelAgain(entry: Record<string, unknown>) {
+function vibeCallsModelAgain(entry: Record<string, unknown>) {
   if (entry["type"] === "effect") {
     const status = asRecord(entry["state"])?.["status"];
     return status === "completed" || status === "failed";

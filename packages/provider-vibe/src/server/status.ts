@@ -233,18 +233,25 @@ export const readVibeAccountStatus = Effect.fn("VibeStatus.readAccountStatus")(f
   } satisfies VibeAccountStatus;
 });
 
-/** An answer without a budget does not withdraw the last allowance read for the same account. */
+/** Decides which of the last sample and a new answer to publish. */
 export const keepVibeAllowance = (
   previous: VibeAccountStatus | undefined,
   next: VibeAccountStatus,
-): VibeAccountStatus =>
-  next.auth.status === "authenticated" &&
-  next.usageLimits?.unavailable?.reason === "unsupported" &&
-  next.usageLimits.credentialFingerprint !== undefined &&
-  previous?.usageLimits?.credentialFingerprint === next.usageLimits.credentialFingerprint &&
-  previous.usageLimits.windows.length > 0
-    ? { ...next, usageLimits: previous.usageLimits }
+): VibeAccountStatus => {
+  const last = previous?.usageLimits;
+  if (next.auth.status !== "authenticated" || !previous || !last?.credentialFingerprint)
+    return next;
+  const fingerprint = next.usageLimits?.credentialFingerprint;
+  // Vibe answers without an identity when its lookup fails. Published without a fingerprint, the
+  // same account would show up as a second usage counter.
+  if (!fingerprint) return previous;
+  // An answer without a budget does not withdraw the last allowance read for the same account.
+  return next.usageLimits?.unavailable?.reason === "unsupported" &&
+    fingerprint === last.credentialFingerprint &&
+    last.windows.length > 0
+    ? { ...next, usageLimits: last }
     : next;
+};
 
 const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* (
   settings: VibeSettings,

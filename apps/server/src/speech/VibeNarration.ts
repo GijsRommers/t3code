@@ -110,7 +110,6 @@ const make = Effect.gen(function* () {
       audioLocation: "environment" as const,
       providerInstanceId,
       supportsSpeed: false,
-      supportsLanguage: false,
       models,
     };
   });
@@ -172,7 +171,12 @@ const make = Effect.gen(function* () {
           ...(request.model ? { model: request.model } : {}),
           ...(request.voice ? { voice: request.voice } : {}),
         })
-        .pipe(Effect.provideService(Scope.Scope, jobScope), Effect.mapError(asSpeechError));
+        .pipe(
+          Effect.provideService(Scope.Scope, jobScope),
+          // A Vibe that never answers would hold the provider's only narration slot.
+          Effect.timeout("1 minute"),
+          Effect.mapError(asSpeechError),
+        );
       job.cancel = stream.cancel.pipe(Effect.timeout("5 seconds"), Effect.mapError(asSpeechError));
       jobs.set(token, job);
       job.fiber = yield* stream.events.pipe(

@@ -115,7 +115,7 @@ thread stops it; on mobile, screens opened over the thread, such as a file previ
 reading. Code blocks are skipped by default.
 
 The paragraph and the word being read are highlighted, and the thread scrolls along until
-you scroll away. ElevenLabs reports when each word is spoken. For Mistral, Grok TTS, OpenRouter and local
+you scroll away. ElevenLabs reports when each word is spoken. For Grok TTS, OpenRouter and local
 models, the highlighted word is an estimate unless you download **Word timing** (about 200 MB) in
 **Settings → Voice → Read aloud**. With it, your environment lines the reply's words up with the
 audio, and reading picked up at a word starts right on it rather than at its sentence. Words not
@@ -126,9 +126,7 @@ and brings you back to the word being read after you scroll away. Click or tap a
 reply to continue reading from it. You can also select text in a reply and choose **Read from
 here**.
 
-**Mistral** streams audio to the device you are using. **Vibe narration** summarizes the reply and plays it on the selected environment. Anyone near that computer can hear it. Choose a Vibe instance and a configured WAV voice. You can stop narration from your device. Vibe provides no audio stream or word timings for the player.
-
-System voices run on your device. Mistral, Grok TTS, OpenRouter, and ElevenLabs send the reply text
+System voices run on your device. Grok TTS, OpenRouter, and ElevenLabs send the reply text
 through your selected environment and use API billing. They share the API keys saved for dictation. Choose a model and
 voice, then use the preview to try it. For OpenRouter, you can choose **Sign in with OpenRouter**
 instead of pasting a key: OpenRouter creates a key for your environment after you approve it. If

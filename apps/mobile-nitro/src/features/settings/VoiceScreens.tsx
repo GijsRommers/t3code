@@ -1,4 +1,3 @@
-import { mistralModelChoices } from "@t3tools/client-runtime/voice-input";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { connectionCatalogDisplayUrl } from "@t3tools/client-runtime/connection";
@@ -65,7 +64,6 @@ import {
   cloudVoiceConnectionAtom,
   cloudVoiceKeysAtom,
   cloudVoiceModelsAtom,
-  mistralVoiceModelsAtom,
   type CloudVoiceDestination,
   getNativeVoice,
   installVoiceModel,
@@ -81,7 +79,6 @@ import {
   voiceStatusAtom,
 } from "../../state/voice.ts";
 import { ContextMenu } from "../../ui/ContextMenu.tsx";
-import { ReadAloudSection } from "./ReadAloudSection.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { SwipeActions } from "../../ui/SwipeActions.tsx";
@@ -756,9 +753,6 @@ export function VoiceScreen() {
           onChange={(value) => void saveToggle("dictationEnabled", value)}
         />
       </GroupedSection>
-      <ReadAloudSection
-        openCloud={(environmentId) => navigation.push("CloudVoice", { environmentId })}
-      />
       <GroupedSection title={m(msg("Transcribe on"))}>
         <ChoiceRow
           title={m(msg("This device"))}
@@ -1107,14 +1101,6 @@ export function CloudVoiceScreen() {
     readonly provider: CloudSpeechProvider;
     readonly enable: boolean;
   } | null>(null);
-  const mistralAtom = mistralVoiceModelsAtom(active?.provider === "mistral" ? environmentId : null);
-  const mistralResult = useAtomValue(mistralAtom);
-  const reloadMistral = useAtomRefresh(mistralAtom);
-  const mistral = mistralModelChoices(
-    AsyncResult.getOrElse(mistralResult, () => null),
-    active?.provider === "mistral" ? active.model : undefined,
-  );
-  const loadingMistral = mistralResult._tag === "Initial";
   const catalogAtom = cloudVoiceModelsAtom(
     editing?.provider === "openrouter" ? environmentId : null,
   );
@@ -1282,50 +1268,6 @@ export function CloudVoiceScreen() {
             );
           })}
         </GroupedSection>
-        {active?.provider === "mistral" && (
-          <GroupedSection
-            title={m(msg("Model"))}
-            {...(!loadingMistral && mistral.unavailable
-              ? {
-                  footer:
-                    mistral.unavailable +
-                    " · " +
-                    m(msg({ context: "model cannot be used" })`Unavailable`),
-                }
-              : {})}
-          >
-            {loadingMistral ||
-            AsyncResult.isFailure(mistralResult) ||
-            mistral.models.length === 0 ? (
-              <ActionRow
-                icon="arrow.clockwise"
-                title={
-                  loadingMistral
-                    ? m(msg("Loading transcription models…"))
-                    : mistral.models.length === 0
-                      ? m(msg("No models available"))
-                      : m(msg("Could not load models · Retry"))
-                }
-                disabled={loadingMistral || saving}
-                onPress={reloadMistral}
-              />
-            ) : null}
-            {!loadingMistral &&
-              mistral.models.map((item) => (
-                <ChoiceRow
-                  key={item.id}
-                  title={item.name}
-                  disabled={saving}
-                  selected={item.id === mistral.selected}
-                  onPress={() =>
-                    void commitGrant(() =>
-                      chooseVoiceDestination(environmentId, "mistral", item.id),
-                    )
-                  }
-                />
-              ))}
-          </GroupedSection>
-        )}
       </SettingsPage>
     );
   }

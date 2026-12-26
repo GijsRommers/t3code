@@ -12,7 +12,6 @@ import {
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   EnvironmentInternalError,
   EnvironmentAuthenticatedAuth,
@@ -53,7 +52,6 @@ import * as SpeechService from "./SpeechService.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
-import * as VibeNarration from "./VibeNarration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -87,8 +85,6 @@ const makeCloudSpeech = (overrides: Partial<CloudSpeech.CloudSpeech["Service"]> 
   Layer.succeed(
     CloudSpeech.CloudSpeech,
     CloudSpeech.CloudSpeech.of({
-      mistralModels: Effect.succeed({ models: [] }),
-      startMistral: () => Effect.die("unexpected Mistral stream"),
       synthesisModels: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
       stream: () => Stream.empty,
       configured: () =>
@@ -133,20 +129,6 @@ const makeSpeechSynthesisStreams = (
       start: () => Effect.succeed("stream-token"),
       read: () => Effect.undefined,
       timings: () => Effect.succeed({ words: [], done: true }),
-      ...overrides,
-    }),
-  );
-
-const makeVibeNarration = (
-  overrides: Partial<VibeNarration.VibeNarrationStreams["Service"]> = {},
-) =>
-  Layer.succeed(
-    VibeNarration.VibeNarrationStreams,
-    VibeNarration.VibeNarrationStreams.of({
-      catalog: () => Effect.succeed(EMPTY_SPEECH_SYNTHESIS_CATALOG),
-      start: () => Effect.succeed("narration-token"),
-      status: () => Effect.succeed({ state: "done", revision: 1 }),
-      cancel: () => Effect.void,
       ...overrides,
     }),
   );
@@ -210,14 +192,12 @@ const makeVoiceRoutes = (options: {
   readonly cloud?: Partial<CloudSpeech.CloudSpeech["Service"]>;
   readonly local?: Partial<LocalSpeechSynthesis.LocalSpeechSynthesis["Service"]>;
   readonly streams?: Partial<SpeechSynthesisStreams.SpeechSynthesisStreams["Service"]>;
-  readonly narration?: Partial<VibeNarration.VibeNarrationStreams["Service"]>;
   readonly speech?: Partial<SpeechService.SpeechService["Service"]>;
   readonly speechLayer?: Layer.Layer<SpeechService.SpeechService>;
 }) => {
   const cloudLayer = makeCloudSpeech(options.cloud);
   return HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
     Layer.provide(speechHttpApiLayer),
-    Layer.provide(ProviderInstanceRegistry.layerEmpty),
     Layer.provide(
       OpenRouterSignIn.layer.pipe(
         Layer.provide(cloudLayer),
@@ -228,7 +208,6 @@ const makeVoiceRoutes = (options: {
     Layer.provide(cloudLayer),
     Layer.provide(makeLocalSpeechSynthesis(options.local)),
     Layer.provide(makeSpeechSynthesisStreams(options.streams)),
-    Layer.provide(makeVibeNarration(options.narration)),
     Layer.provide(options.speechLayer ?? makeSpeechService(options.speech)),
     Layer.provide(options.auth),
     Layer.provide(baseDependencies),
@@ -330,108 +309,6 @@ effectIt.effect.each([false, true])(
       } else {
         expect(synthesisModels).not.toHaveBeenCalled();
       }
-    }).pipe(Effect.scoped),
-);
-
-effectIt.effect.each([false, true])(
-  "guards host narration routes and keeps them separate from MP3 synthesis (%s)",
-  (allowed) =>
-    Effect.gen(function* () {
-      const providerInstanceId = ProviderInstanceId.make("vibe-instance");
-      const catalog = vi.fn(() =>
-        Effect.succeed({
-          ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
-          audioLocation: "environment" as const,
-          providerInstanceId,
-          supportsSpeed: false,
-        }),
-      );
-      const start = vi.fn<VibeNarration.VibeNarrationStreams["Service"]["start"]>(() =>
-        Effect.succeed("narration-token"),
-      );
-      const status = vi.fn(() => Effect.succeed({ state: "active" as const, revision: 2 }));
-      const cancel = vi.fn(() => Effect.void);
-      const synthesisStart = vi.fn(() => Effect.succeed("mp3-token"));
-      const { handler, dispose } = HttpRouter.toWebHandler(
-        makeVoiceRoutes({
-          auth: principal(allowed ? AuthOrchestrationOperateScope : AuthSettingsWriteScope),
-          narration: { catalog, start, status, cancel },
-          streams: { start: synthesisStart },
-        }).pipe(Layer.provide(HttpServer.layerServices), Layer.provide(NodeServices.layer)),
-        { disableLogger: true },
-      );
-      yield* Effect.addFinalizer(() => Effect.promise(dispose));
-      const context = yield* Layer.build(NodeServices.layer);
-      const call = (path: string, init?: RequestInit) =>
-        Effect.promise(() =>
-          handler(new Request(`http://localhost/api/voice/${path}`, init), context),
-        );
-      const post = (path: string, body: unknown) =>
-        call(path, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        });
-
-      const models = yield* call(`narration/${providerInstanceId}/models`);
-      expect(models.status).toBe(allowed ? 200 : 403);
-      const payload = {
-        text: "Read this",
-        model: "alias-a",
-        voice: "voice-a",
-        userMessage: "Question",
-      };
-      const started = yield* post(`narration/${providerInstanceId}/start`, payload);
-      expect(started.status).toBe(allowed ? 200 : 403);
-      const statusResponse = yield* post("narration/status", {
-        token: "narration-token",
-        after: 1,
-      });
-      expect(statusResponse.status).toBe(allowed ? 200 : 403);
-      const canceled = yield* post("narration/cancel", { token: "narration-token" });
-      expect(canceled.status).toBe(allowed ? 204 : 403);
-      if (!allowed) {
-        expect(catalog).not.toHaveBeenCalled();
-        expect(start).not.toHaveBeenCalled();
-        expect(status).not.toHaveBeenCalled();
-        expect(cancel).not.toHaveBeenCalled();
-        return;
-      }
-
-      expect(catalog).toHaveBeenCalledWith(providerInstanceId);
-      expect(start).toHaveBeenCalledWith(providerInstanceId, payload);
-      expect(status).toHaveBeenCalledWith("narration-token", 1);
-      expect(cancel).toHaveBeenCalledWith("narration-token");
-      expect(yield* Effect.promise(() => started.json())).toEqual({ token: "narration-token" });
-      expect(yield* Effect.promise(() => statusResponse.json())).toEqual({
-        state: "active",
-        revision: 2,
-      });
-
-      // The native lifecycle route has no MP3 representation and cannot enter the cloud route.
-      const asCloud = yield* post("synthesis/vibe/stream", {
-        ...payload,
-        speed: 1,
-        language: "auto",
-      });
-      expect(asCloud.status).toBe(400);
-      expect(synthesisStart).not.toHaveBeenCalled();
-
-      start.mockReturnValueOnce(
-        Effect.fail(
-          new SpeechSynthesisError({
-            provider: "vibe",
-            reason: "rejected-key",
-            cause: new Error("private provider diagnostic"),
-          }),
-        ),
-      );
-      const failure = yield* post(`narration/${providerInstanceId}/start`, payload);
-      expect(failure.status).toBe(422);
-      const body = yield* Effect.promise(() => failure.json());
-      expect(body).toMatchObject({ provider: "vibe", reason: "rejected-key" });
-      expect(body).not.toHaveProperty("cause");
-      expect(JSON.stringify(body)).not.toContain("private provider diagnostic");
     }).pipe(Effect.scoped),
 );
 

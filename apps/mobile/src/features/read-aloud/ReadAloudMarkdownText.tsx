@@ -1,5 +1,4 @@
 import { readAloudShownText } from "@t3tools/shared/read-aloud";
-import { readAloudProviderCapabilities } from "@t3tools/client-runtime/read-aloud";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react-native";
 import { View, type ViewInstance } from "react-native";
@@ -57,7 +56,6 @@ export function ReadAloudMarkdownText(
 ) {
   const { readAloud, ...markdownProps } = props;
   const settings = useReadAloudSettings();
-  const capabilities = readAloudProviderCapabilities(settings.provider);
   const highlight = useReadAloudHighlight(readAloud.id);
   const reading = useSyncExternalStore(readAloudController.subscribe, () =>
     readAloudController.isReading(readAloud.id),
@@ -98,7 +96,7 @@ export function ReadAloudMarkdownText(
         highlights={highlights}
         // Only while the reply is read, so taps elsewhere keep their native behavior.
         onTextPress={
-          reading && capabilities.seek && shown
+          reading && shown
             ? (tap) => {
                 const place = readAloudTapSource(readAloud.markdown, shown, tap, { math });
                 const moved = !place
@@ -111,7 +109,7 @@ export function ReadAloudMarkdownText(
             : undefined
         }
         onReadFromSelection={
-          readAloud.readable && settings.provider !== "off" && capabilities.seek && shown
+          readAloud.readable && settings.provider !== "off" && shown
             ? (selection) => {
                 const from = readAloudSelectionSource(readAloud.markdown, shown, selection, {
                   math,

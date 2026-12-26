@@ -31,7 +31,6 @@ import {
   failEnvironmentInvalidRequest,
   requireEnvironmentScope,
 } from "../auth/http.ts";
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
@@ -41,7 +40,6 @@ import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
-import * as VibeNarration from "./VibeNarration.ts";
 import { rawAsset } from "../rawAsset.ts";
 
 const parseAudio = Option.liftThrowable(decodeSpeechUpload);
@@ -166,9 +164,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       return wordTimingModel ? { ...catalog, wordTimingModel } : catalog;
     });
     const synthesisStreams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
-    const vibeNarration = yield* VibeNarration.VibeNarrationStreams;
     const mathSpeech = yield* MathSpeech.MathSpeech;
-    const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const mapInstallError =
       (includeDownloadDetail = false) =>
       <A, R>(effect: Effect.Effect<A, LocalSpeechSynthesis.LocalSynthesisInstallError, R>) =>
@@ -212,7 +208,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
                         new SpeechSynthesisError({
                           provider: error.provider,
                           reason: error.reason,
-                          ...mistralFields(error),
                         }),
                       ),
                     ServerSettingsError: (error) =>
@@ -230,11 +225,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             Effect.catchTags({
               SpeechSynthesisError: (error) =>
                 Effect.fail(
-                  new SpeechSynthesisError({
-                    provider: error.provider,
-                    reason: error.reason,
-                    ...mistralFields(error),
-                  }),
+                  new SpeechSynthesisError({ provider: error.provider, reason: error.reason }),
                 ),
               ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
             }),
@@ -250,52 +241,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             args.payload.token,
             args.payload.after,
             args.payload.levelsAfter,
-          );
-        }),
-      )
-      .handle(
-        "vibeNarrationModels",
-        Effect.fn("environment.voice.vibeNarrationModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* vibeNarration.catalog(args.params.providerInstanceId).pipe(
-            Effect.catchTags({
-              SpeechSynthesisError: (error) =>
-                Effect.fail(new SpeechSynthesisError({ provider: "vibe", reason: error.reason })),
-            }),
-          );
-        }),
-      )
-      .handle(
-        "startVibeNarration",
-        Effect.fn("environment.voice.startVibeNarration")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          const token = yield* vibeNarration
-            .start(args.params.providerInstanceId, args.payload)
-            .pipe(
-              Effect.catchTags({
-                SpeechSynthesisError: (error) =>
-                  Effect.fail(new SpeechSynthesisError({ provider: "vibe", reason: error.reason })),
-              }),
-            );
-          return { token };
-        }),
-      )
-      .handle(
-        "vibeNarrationStatus",
-        Effect.fn("environment.voice.vibeNarrationStatus")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* vibeNarration.status(args.payload.token, args.payload.after);
-        }),
-      )
-      .handle(
-        "cancelVibeNarration",
-        Effect.fn("environment.voice.cancelVibeNarration")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          yield* vibeNarration.cancel(args.payload.token).pipe(
-            Effect.catchTags({
-              SpeechSynthesisError: (error) =>
-                Effect.fail(new SpeechSynthesisError({ provider: "vibe", reason: error.reason })),
-            }),
           );
         }),
       )
@@ -442,17 +387,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
-        "mistralModels",
-        Effect.fn("environment.voice.mistralModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* cloud.mistralModels.pipe(
-            Effect.catchTags({
-              ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
-            }),
-          );
-        }),
-      )
-      .handle(
         "cloudModels",
         Effect.fn("environment.voice.cloudModels")(function* (args) {
           yield* guard(args.endpoint.identifier);
@@ -496,15 +430,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.prepareModel")(function* (args) {
           yield* guard(args.endpoint.identifier);
           yield* speech.prepareModel.pipe(mapSpeechError);
-        }),
-      )
-      .handle(
-        "prepareProviderDictation",
-        Effect.fn("environment.voice.prepareProviderDictation")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          const instance = yield* instances.getInstance(args.params.providerInstanceId);
-          if (instance?.enabled && instance.voiceTranscription)
-            yield* instance.voiceTranscription.prepare;
         }),
       )
       .handle(
@@ -612,10 +537,3 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       );
   }),
 ).pipe(Layer.provide(bodyLimit), Layer.provide(SpeechPostProcessing.layer));
-
-function mistralFields(error: SpeechSynthesisError) {
-  return {
-    ...(error.mistralIssue ? { mistralIssue: error.mistralIssue } : {}),
-    ...(error.retryAt ? { retryAt: error.retryAt } : {}),
-  };
-}

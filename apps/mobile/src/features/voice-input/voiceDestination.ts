@@ -11,14 +11,8 @@ import {
 } from "@t3tools/contracts/speech";
 import {
   getEnvironmentSpeechModels,
-  cloudVoiceDestination,
-  cloudVoiceModel,
-  mistralRealtimeModel,
-  realtimeVoiceTranscriber,
-  getEnvironmentSpeechStreamUrl,
   getCloudSpeechKeys,
   getCloudSpeechModels,
-  getMistralSpeechModels,
   requireCloudSpeechKey,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
@@ -58,6 +52,17 @@ export const voiceGrantAtom = Atom.make((get) => {
 let choiceRevision = 0;
 
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
+/** OpenRouter has no default model, so a cloud choice without one is no choice at all. */
+function cloudVoiceDestination(
+  environmentId: EnvironmentId,
+  provider: CloudSpeechProvider,
+  model?: CloudSpeechModelId,
+): CloudDestination | null {
+  if (provider === "openrouter")
+    return model ? { kind: "cloud", environmentId, provider, model } : null;
+  return { kind: "cloud", environmentId, provider };
+}
+
 export function chooseVoiceDestination(
   environmentId: EnvironmentId | null,
   provider?: CloudSpeechProvider,
@@ -171,12 +176,7 @@ function environmentTranscriber(
   cloud?: CloudDestination,
 ) {
   const provider = cloud?.provider;
-  const model = cloudVoiceModel(cloud);
-  const realtime = provider === "mistral" ? mistralRealtimeModel(model) : undefined;
-  if (realtime)
-    return realtimeVoiceTranscriber(realtime, canSend, (signal) =>
-      runSpeech(getEnvironmentSpeechStreamUrl(prepared), signal, canSend),
-    );
+  const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
   const mode = voiceM4aMode(prepared.descriptor?.capabilities);
   const useM4a = mode === "decode" || (mode === "passthrough" && provider !== undefined);
   return createEnvironmentTranscriber({
@@ -264,11 +264,6 @@ export const cloudVoiceModelsAtom = Atom.family((id: EnvironmentId | null) =>
   id === null
     ? Atom.make(Effect.succeed(null))
     : speechAtom(id, getCloudSpeechModels, cloudVoiceConnectionAtom),
-);
-export const mistralVoiceModelsAtom = Atom.family((id: EnvironmentId | null) =>
-  id === null
-    ? Atom.make(Effect.succeed(null))
-    : speechAtom(id, getMistralSpeechModels, cloudVoiceConnectionAtom),
 );
 export const voiceSpeechModelsAtom = Atom.family((id: EnvironmentId) =>
   speechAtom(id, (prepared) => getEnvironmentSpeechModels(prepared)),

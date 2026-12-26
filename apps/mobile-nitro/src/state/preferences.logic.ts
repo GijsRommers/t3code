@@ -14,7 +14,6 @@ import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-his
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { DEFAULT_READ_ALOUD_SETTINGS, ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import { SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -303,7 +302,6 @@ const Preferences = Schema.Struct({
   connectDevicesSeenThrough: Schema.Record(Schema.String, Schema.Number),
   /** apps/mobile's preferred microphone priority list. */
   microphones: Schema.Array(MicrophoneEntrySchema),
-  readAloud: ReadAloudSettings,
   dictationEnabled: Schema.Boolean,
   rawAudioEnabled: Schema.NullOr(Schema.Boolean),
   /** Whether iOS Live Activities / Android ongoing agent activity updates are enabled. */
@@ -372,7 +370,6 @@ export const DEFAULT_PREFERENCES: Preferences = {
   reviewPrompt: null,
   connectDevicesSeenThrough: {},
   microphones: [],
-  readAloud: DEFAULT_READ_ALOUD_SETTINGS,
   dictationEnabled: true,
   rawAudioEnabled: null,
   liveActivitiesEnabled: true,
@@ -627,7 +624,6 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Array.isArray(record.microphones) && record.microphones.length > 0
         ? record.microphones.filter(cachedSchemaIs(MicrophoneEntrySchema))
         : DEFAULT_PREFERENCES.microphones,
-    readAloud: fieldOr(ReadAloudSettings, record.readAloud, DEFAULT_PREFERENCES.readAloud),
     dictationEnabled: boolOr(record.dictationEnabled, DEFAULT_PREFERENCES.dictationEnabled),
     rawAudioEnabled:
       record.rawAudioEnabled === null || typeof record.rawAudioEnabled === "boolean"

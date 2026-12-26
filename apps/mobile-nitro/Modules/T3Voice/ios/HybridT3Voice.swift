@@ -61,27 +61,7 @@ final class HybridT3Voice: HybridT3VoiceSpec {
     }
   }
 
-  func readLivePcm(path: String, offset: Double) throws -> any Promise<ArrayBuffer?> {
-    return .async {
-      let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
-      defer { try? file.close() }
-      // AVAudioRecorder can insert a JUNK chunk and only finalizes WAV lengths on stop.
-      try file.seek(toOffset: 12)
-      while let header = try file.read(upToCount: 8), header.count == 8 {
-        if header.prefix(4) == Data("data".utf8) {
-          try file.seek(toOffset: file.offset() + UInt64(offset))
-          guard var bytes = try file.read(upToCount: 64000), bytes.count >= 2 else { return nil }
-          if bytes.count % 2 != 0 { bytes.removeLast() }
-          return try ArrayBuffer.copy(data: bytes)
-        }
-        let count = header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
-        try file.seek(toOffset: file.offset() + UInt64(count) + UInt64(count % 2))
-      }
-      return nil
-    }
-  }
-
-  func prepareRecording(streamPcm: Bool) throws -> any Promise<String> {
+  func prepareRecording() throws -> any Promise<String> {
     return .async {
       if !self.sessionConfigured {
         let session = AVAudioSession.sharedInstance()
@@ -91,21 +71,14 @@ final class HybridT3Voice: HybridT3VoiceSpec {
         self.sessionConfigured = true
       }
       let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("dictation-\(UUID().uuidString)")
-        .appendingPathExtension(streamPcm ? "wav" : "m4a")
-      var settings: [String: Any] = [
-        AVFormatIDKey: streamPcm ? kAudioFormatLinearPCM : kAudioFormatMPEG4AAC,
+        .appendingPathComponent("dictation-\(UUID().uuidString).m4a")
+      // The format apps/mobile records, which Apple's transcriber reads directly.
+      let recorder = try AVAudioRecorder(url: url, settings: [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
         AVSampleRateKey: 16_000,
         AVNumberOfChannelsKey: 1,
-      ]
-      if streamPcm {
-        settings[AVLinearPCMBitDepthKey] = 16
-        settings[AVLinearPCMIsFloatKey] = false
-        settings[AVLinearPCMIsBigEndianKey] = false
-      } else {
-        settings[AVEncoderAudioQualityKey] = AVAudioQuality.high.rawValue
-      }
-      let recorder = try AVAudioRecorder(url: url, settings: settings)
+        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+      ])
       recorder.isMeteringEnabled = true
       guard recorder.prepareToRecord() else { throw RuntimeError("Could not prepare the microphone") }
       self.recorder = recorder

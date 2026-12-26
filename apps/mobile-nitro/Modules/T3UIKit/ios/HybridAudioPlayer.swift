@@ -12,7 +12,6 @@ final class HybridAudioPlayer: HybridAudioPlayerSpec {
   private var listener: (any Callback<(AudioPlayerStatus), Void>)?
   private var didJustFinish = false
   private var errorMessage = ""
-  private var playbackRate: Float = 1.0
 
   deinit {
     cleanup()
@@ -31,7 +30,6 @@ final class HybridAudioPlayer: HybridAudioPlayerSpec {
       try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
       try? AVAudioSession.sharedInstance().setActive(true)
       player.play()
-      player.rate = self.playbackRate
       self.emitStatus()
     }
   }
@@ -52,17 +50,6 @@ final class HybridAudioPlayer: HybridAudioPlayerSpec {
       player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
         DispatchQueue.main.async { self?.emitStatus() }
       }
-    }
-  }
-
-  func setRate(rate: Double) throws {
-    DispatchQueue.main.async { [weak self] in
-      guard let self, rate.isFinite else { return }
-      self.playbackRate = Float(min(4.0, max(0.1, rate)))
-      if self.player?.timeControlStatus == .playing {
-        self.player?.rate = self.playbackRate
-      }
-      self.emitStatus()
     }
   }
 

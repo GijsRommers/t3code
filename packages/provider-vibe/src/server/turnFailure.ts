@@ -1,4 +1,3 @@
-import { mistralIssueMessage } from "@t3tools/contracts/speech";
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderRetry,
@@ -9,12 +8,12 @@ import {
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { mistralIssue } from "@t3tools/shared/mistral";
 import { VIBE_RATE_LIMIT_CODE, VIBE_USAGE_LIMIT_CODE } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { VIBE_PROVIDER, VibeSignInRequiredError } from "./appServerSupport.ts";
+import { MISTRAL_ISSUE_MESSAGES, mistralIssue } from "./mistralIssue.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 
 export const FAILURE_ITEM_ORDINAL = 1;
@@ -27,7 +26,7 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
   const issue = mistralIssue(httpStatus, details?.["apiErrorCode"] ?? code);
   if (code === "invalid_api_key" || issue === "auth") {
     return makeProviderFailure({
-      message: new VibeSignInRequiredError().message + " " + mistralIssueMessage("auth"),
+      message: new VibeSignInRequiredError().message + " " + MISTRAL_ISSUE_MESSAGES.auth,
       class: "provider_error",
       code: "invalid_api_key",
     });
@@ -50,7 +49,7 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
     return makeProviderFailure({
       class: "provider_error",
       code: "mistral_" + issue,
-      message: mistralIssueMessage(issue),
+      message: MISTRAL_ISSUE_MESSAGES[issue],
     });
   }
   if (code === "usage_limit" || issue === "vibe" || code === "rate_limit" || issue === "throttle") {
@@ -58,7 +57,7 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
     return makeProviderFailure({
       class: "usage_limit",
       code: throttled ? VIBE_RATE_LIMIT_CODE : VIBE_USAGE_LIMIT_CODE,
-      message: mistralIssueMessage(throttled ? "throttle" : "vibe"),
+      message: MISTRAL_ISSUE_MESSAGES[throttled ? "throttle" : "vibe"],
     });
   }
   if (code === "compaction_replacement_too_large" || code === "compaction_request_too_large") {

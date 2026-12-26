@@ -215,7 +215,6 @@ import {
 } from "../../speech/useEnvironmentSpeechInput";
 import {
   ComposerDictationLevelPill,
-  ComposerDictationPreview,
   ComposerSpeechControls,
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
@@ -2441,7 +2440,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
     allowDraftEdits: true,
-    readsActivity: "separate",
+    readsActivity: false,
     offerSetup: false,
     inlineSetup: true,
     persistentDraft: questionAttachmentTarget
@@ -5295,11 +5294,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 isComposerCollapsedMobile && "hidden",
               )}
             >
-              {voiceInputActive && (
-                <ComposerDictationPreview
-                  ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
-                />
-              )}
               {isStashMenuOpen && !composerMenuOpen && (
                 <ComposerCommandMenuLayer anchor={composerMenuAnchor} canOverflowTop>
                   <ComposerStashMenu

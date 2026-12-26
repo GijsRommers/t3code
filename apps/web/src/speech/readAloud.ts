@@ -3,7 +3,6 @@ import { prepareReadAloudMath } from "./readAloudMath";
 import {
   appleSystemSpeechRate,
   createEnvironmentReadAloud,
-  createEnvironmentVibeNarration,
   createReadAloudController,
   createSystemSpeech,
   isAppleWebKit,
@@ -71,10 +70,6 @@ const environmentReadAloud = createEnvironmentReadAloud({
   connection: readPreparedConnection,
   run: (effect, signal) => runEnvironmentSpeech(effect, signal && { signal }),
 });
-const environmentVibeNarration = createEnvironmentVibeNarration({
-  connection: readPreparedConnection,
-  run: (effect, signal) => runEnvironmentSpeech(effect, signal && { signal }),
-});
 
 export const warmReadAloud = environmentReadAloud.warm;
 
@@ -95,8 +90,6 @@ export const readAloudController = createReadAloudController(
   async (text, settings, signal, from) => {
     if (settings.provider === "system")
       return systemPlayback(text, settings.voice, settings.speed, settings.language);
-    if (settings.provider === "vibe")
-      return environmentVibeNarration.start(text, settings, signal, from);
     const speech = await environmentReadAloud.start(text, settings, signal, from);
     signal.throwIfAborted();
     const audio = (speechAudio ??= new Audio());

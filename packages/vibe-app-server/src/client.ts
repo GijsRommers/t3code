@@ -160,29 +160,6 @@ const ConfigReadResult = Schema.Struct({ config: ConfigView });
 export type ConfigView = typeof ConfigView.Type;
 
 export const ConfigEffective = Schema.Struct({
-  active_tts_model: Schema.optionalKey(Schema.String),
-  tts_models: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        provider: Schema.String,
-        alias: Schema.String,
-        voice: Schema.String,
-        response_format: Schema.String,
-      }),
-    ),
-  ),
-  tts_providers: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        api_base: Schema.String,
-        api_key_env_var: Schema.String,
-        client: Schema.String,
-      }),
-    ),
-  ),
-  narrator_enabled: Schema.optionalKey(Schema.Boolean),
   mcp_servers: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -253,20 +230,6 @@ const McpAppCallToolResult = Schema.Struct({
   }),
 });
 const McpAppReadResourceResult = Schema.Struct({ contents: Schema.Array(Schema.Unknown) });
-const VoiceResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceTranscribeStopResult = VoiceResult.mapFields((fields) => ({
-  ...fields,
-  text: Schema.optional(Schema.String),
-}));
-export const VoiceTranscriptionDelta = Schema.Struct({
-  text: Schema.optional(Schema.NullOr(Schema.String)),
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-export type VoiceTranscriptionDelta = typeof VoiceTranscriptionDelta.Type;
-
 export const McpState = Schema.Struct({
   sources: Schema.Array(
     Schema.Struct({
@@ -454,27 +417,6 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       ),
     mcpAppReadResource: (input: { sessionId: string; server: string; uri: string }) =>
       typed("session/mcpApp/readResource", McpAppReadResourceResult, input),
-    voiceTranscribeStart: (input: { sessionId: string; language?: string | undefined }) =>
-      typed("voice/transcribeStart", VoiceResult, {
-        sessionId: input.sessionId,
-        language: input.language ?? "auto",
-      }),
-    voiceTranscribeStop: (input: { sessionId: string }) =>
-      typed("voice/transcribeStop", VoiceTranscribeStopResult, input),
-    voiceTranscribeCancel: (input: { sessionId: string }) =>
-      typed("voice/transcribeCancel", VoiceResult, input),
-    voiceNarrate: (input: {
-      sessionId: string;
-      assistantText: string;
-      userMessage?: string | undefined;
-    }) =>
-      typed("voice/narrate", VoiceResult, {
-        sessionId: input.sessionId,
-        assistantText: input.assistantText,
-        userMessage: input.userMessage ?? "",
-      }),
-    voiceNarrateCancel: (input: { sessionId: string }) =>
-      typed("voice/narrateCancel", VoiceResult, input),
     turnStart: (input: {
       sessionId: string;
       message: ReadonlyArray<unknown>;

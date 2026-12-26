@@ -3,8 +3,7 @@ import {
   type SpeechStreamEvent,
 } from "@t3tools/contracts/speech";
 import { expect, it, vi } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { openProviderSpeechStream, openSpeechStream } from "./stream.ts";
+import { openSpeechStream } from "./stream.ts";
 
 class TestSocket extends EventTarget {
   sent: (string | Uint8Array)[] = [];
@@ -52,34 +51,6 @@ function connect(
   }
   socket.receive({ type: "ready" });
   return { socket, abort, onText, onError, stream };
-}
-
-async function connectProvider() {
-  const socket = new TestSocket();
-  const abort = new AbortController();
-  const onText = vi.fn();
-  const onError = vi.fn();
-  const onLimit = vi.fn();
-  const stream = openProviderSpeechStream({
-    onLimit,
-    url: "wss://environment.test/ws/voice",
-    providerInstanceId: ProviderInstanceId.make("vibe"),
-    language: "en",
-    signal: abort.signal,
-    canSend: () => true,
-    onText,
-    onError,
-    createSocket: () => socket as unknown as WebSocket,
-  });
-  socket.dispatchEvent(new Event("open"));
-  expect(JSON.parse(socket.sent.shift() as string)).toEqual({
-    type: "providerStart",
-    providerInstanceId: "vibe",
-    language: "en",
-  });
-  socket.receive({ type: "ready" });
-  await stream.ready;
-  return { socket, abort, onText, onError, stream, onLimit };
 }
 
 it("drains ordered PCM before finishing and replaces tentative hypotheses", async () => {
@@ -175,22 +146,4 @@ it("sends negotiated PCM16 in merged frames and accepts acknowledgements without
   socket.receive({ type: "finished", text: "hello" });
   await expect(final).resolves.toBe("hello");
   expect(onText).not.toHaveBeenCalled();
-});
-
-it("allows a quiet provider recording but times out a stalled stop", async () => {
-  vi.useFakeTimers();
-  try {
-    const { socket, stream, onLimit } = await connectProvider();
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(onLimit).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(180_000);
-    expect(onLimit).toHaveBeenCalledTimes(1);
-    expect(socket.closed).toBe(false);
-    const final = stream.finish();
-    await vi.advanceTimersByTimeAsync(120_000);
-    await expect(final).rejects.toThrow("stopped responding");
-    expect(socket.closed).toBe(true);
-  } finally {
-    vi.useRealTimers();
-  }
 });

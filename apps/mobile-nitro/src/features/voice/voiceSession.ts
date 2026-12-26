@@ -183,39 +183,15 @@ class GlobalVoiceSession {
   private unsubscribeRawAudio: (() => void) | null = null;
   private unsubscribeDictation: (() => void) | null = null;
   private unsubscribeAppState: (() => void) | null = null;
-  private livePcm: { read: () => Promise<boolean>; pending?: Promise<boolean> } | null = null;
   private readonly recorder: VoiceRecorder & { uri: string | null } = {
     uri: null,
-    prepareToRecordAsync: async (signal, feedPcm) => {
-      const path = await getNativeVoice().prepareRecording(Boolean(feedPcm));
-      this.recorder.uri = path;
-      if (!feedPcm) return;
-      let offset = 0;
-      this.livePcm = {
-        read: async () => {
-          if (signal?.aborted) return false;
-          const data = await getNativeVoice().readLivePcm(path, offset);
-          if (!data || signal?.aborted) return false;
-          feedPcm(new Uint8Array(data));
-          offset += data.byteLength;
-          return true;
-        },
-      };
+    prepareToRecordAsync: async () => {
+      this.recorder.uri = await getNativeVoice().prepareRecording();
     },
     record: () => {
       getNativeVoice().startRecording();
     },
-    stop: async () => {
-      const stream = this.livePcm;
-      this.livePcm = null;
-      await getNativeVoice().stopRecording();
-      if (stream) {
-        await stream.pending;
-        while (await stream.read()) {
-          /* drain the last samples before input_audio.end */
-        }
-      }
-    },
+    stop: () => getNativeVoice().stopRecording(),
   };
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -415,8 +391,8 @@ class GlobalVoiceSession {
 
   private startRecordingActivity(): void {
     getNativeVoice().setKeepAwake(true);
-    this.meteringTimer = setInterval(() => this.sampleRecording(), METERING_INTERVAL_MS);
     this.sampleRecording();
+    this.meteringTimer = setInterval(() => this.sampleRecording(), METERING_INTERVAL_MS);
   }
 
   private stopRecordingActivity(): void {
@@ -431,11 +407,7 @@ class GlobalVoiceSession {
     if (this.controller?.currentState.phase !== "recording") return;
     const sample = getNativeVoice().sampleRecording();
     if (sample === undefined) {
-      // Even if native capture ended first, Stop must drain the file before finishing the stream.
-      if (this.livePcm) {
-        void this.controller.stop();
-        return;
-      }
+      // The recorder stops itself at the limit; the controller then transcribes what it has.
       void this.controller.handleRecorderStatus({
         isFinished: true,
         hasError: false,
@@ -443,17 +415,6 @@ class GlobalVoiceSession {
         url: this.recorder.uri,
       });
       return;
-    }
-    const stream = this.livePcm;
-    if (stream && !stream.pending) {
-      // A file read can race a native write. Keep the offset and retry on the next tick
-      // or during Stop, where a persistent failure must prevent a truncated transcript.
-      stream.pending = stream
-        .read()
-        .catch(() => false)
-        .finally(() => {
-          delete stream.pending;
-        });
     }
     const nextLevel = normalizeDecibels(sample.metering);
     const levelsChanged =

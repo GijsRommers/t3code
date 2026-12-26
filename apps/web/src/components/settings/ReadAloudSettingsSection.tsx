@@ -1,12 +1,6 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
-import {
-  readAloudSelection,
-  loadVibeNarrationCatalog,
-  readAloudCatalogKey,
-  vibeNarrationProviders,
-} from "@t3tools/client-runtime/read-aloud";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { plural, part, T, useGT, useLocale, Var } from "gt-react";
 import * as Option from "effect/Option";
@@ -33,6 +27,7 @@ import {
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisModelInstall,
+  type SpeechSynthesisProvider,
 } from "@t3tools/contracts/readAloud";
 import { CLOUD_SPEECH_PROVIDER_NAMES } from "@t3tools/contracts/speech";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -42,10 +37,7 @@ import {
   updateClientSettings,
 } from "../../hooks/useSettings";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
-import {
-  useEnvironmentProvidersIgnoringCheckedAt,
-  useEnvironments,
-} from "../../state/environments";
+import { useEnvironments } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { readAloudController } from "../../speech/readAloud";
@@ -53,7 +45,6 @@ import {
   CheckIcon,
   DownloadIcon,
   KeyRoundIcon,
-  RotateCwIcon,
   StarIcon,
   Trash2Icon,
   UnplugIcon,
@@ -589,7 +580,6 @@ export function ReadAloudSettingsSection() {
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
   const settings = useClientSettings((value) => value.readAloud);
   const { environments } = useEnvironments();
-  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
 
   const prepared = Option.getOrNull(usePreparedConnection(settings.environmentId));
   const [catalogVersion, setCatalogVersion] = useState(0);
@@ -598,7 +588,7 @@ export function ReadAloudSettingsSection() {
     readonly provider: CloudSpeechSynthesisProvider;
     readonly environmentId: EnvironmentId;
   } | null>(null);
-  const catalogKey = readAloudCatalogKey(settings);
+  const catalogKey = JSON.stringify([settings.environmentId, settings.provider]);
   const [catalogState, setCatalogState] = useState<{
     key: string;
     version: number;
@@ -607,16 +597,11 @@ export function ReadAloudSettingsSection() {
   }>({ key: "", version: -1, catalog: EMPTY_SPEECH_SYNTHESIS_CATALOG, failed: false });
   const catalog =
     catalogState.key === catalogKey ? catalogState.catalog : EMPTY_SPEECH_SYNTHESIS_CATALOG;
-  const catalogRefreshing =
-    catalogState.key !== catalogKey || catalogState.version !== catalogVersion;
   const error =
     catalogState.key === catalogKey && catalogState.version === catalogVersion
       ? catalogState.failed
         ? gt`Could not load speech models. Check the selected environment and provider configuration.`
-        : catalog.error ||
-          (catalog.models.length && readAloudSelection(settings, catalog).unavailable
-            ? gt`Choose a new model or voice.`
-            : "")
+        : catalog.error || ""
       : "";
   const model = settings.model || catalog.defaultModel;
   const localModels =
@@ -637,9 +622,7 @@ export function ReadAloudSettingsSection() {
   const remote = settings.provider !== "off" && settings.provider !== "system";
   const change = (patch: Partial<ReadAloudSettings>) => {
     readAloudController.stop();
-    const readAloud = { ...settings, ...patch };
-    if (readAloud.provider !== "vibe") readAloud.providerInstanceId = null;
-    void updateClientSettings({ readAloud });
+    void updateClientSettings({ readAloud: { ...settings, ...patch } });
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The browser loads its installed voices asynchronously.
   useEffect(() => {
@@ -653,18 +636,10 @@ export function ReadAloudSettingsSection() {
   useEffect(() => {
     if (!remote || !prepared) return;
     const abort = new AbortController();
-    const request =
-      settings.provider === "vibe"
-        ? loadVibeNarrationCatalog(
-            prepared,
-            settings.providerInstanceId,
-            (effect, signal) => runEnvironmentSpeech(effect, { signal }),
-            abort.signal,
-          )
-        : runEnvironmentSpeech(getSpeechSynthesisModels(prepared, settings.provider), {
-            signal: abort.signal,
-          });
-    void request.then(
+    void runEnvironmentSpeech(
+      getSpeechSynthesisModels(prepared, settings.provider as SpeechSynthesisProvider),
+      { signal: abort.signal },
+    ).then(
       (result) => {
         if (!abort.signal.aborted)
           setCatalogState({
@@ -685,14 +660,7 @@ export function ReadAloudSettingsSection() {
       },
     );
     return () => abort.abort();
-  }, [
-    prepared,
-    remote,
-    settings.provider,
-    settings.providerInstanceId,
-    catalogKey,
-    catalogVersion,
-  ]);
+  }, [prepared, remote, settings.provider, catalogKey, catalogVersion]);
   const modelEntry = catalog.models.find((entry) => entry.id === model);
   const voices =
     settings.provider === "system"
@@ -701,19 +669,11 @@ export function ReadAloudSettingsSection() {
           id: voice,
           name: modelEntry?.voiceNames?.[voice] ?? voice,
         }));
-  const source =
-    settings.provider === "vibe"
-      ? `vibe:${settings.environmentId ?? ""}:${settings.providerInstanceId ?? ""}`
-      : remote
-        ? `${settings.provider}:${settings.environmentId}`
-        : settings.provider;
+  const source = remote ? `${settings.provider}:${settings.environmentId}` : settings.provider;
   const cloudProvider =
-    settings.provider === "off" ||
-    settings.provider === "system" ||
-    settings.provider === "local" ||
-    settings.provider === "vibe"
-      ? null
-      : settings.provider;
+    remote && settings.provider !== "local"
+      ? (settings.provider as CloudSpeechSynthesisProvider)
+      : null;
   const [keys, refreshKeys] = useCloudRead(cloudProvider ? prepared : null, getCloudSpeechKeys);
   const keyMissing =
     cloudProvider !== null &&
@@ -726,18 +686,6 @@ export function ReadAloudSettingsSection() {
   const selectedEnvironment = environments.find(
     (entry) => entry.environmentId === settings.environmentId,
   );
-  const selectedNativeProvider =
-    settings.provider === "vibe" && settings.environmentId
-      ? providersByEnvironment
-          .get(settings.environmentId)
-          ?.find((provider) => provider.instanceId === settings.providerInstanceId)
-      : undefined;
-  const nativeNarrationProviders = (environmentId: EnvironmentId) =>
-    vibeNarrationProviders(providersByEnvironment.get(environmentId) ?? []);
-  const previewUnavailable =
-    remote &&
-    prepared !== null &&
-    (catalogRefreshing || catalog.models.length === 0 || Boolean(error));
   return (
     <SettingsSection id="read-aloud-section" title={gt`Read aloud`}>
       <SettingsSearchTarget id="read-aloud">
@@ -752,19 +700,6 @@ export function ReadAloudSettingsSection() {
               </span>
             ) : remote && error ? (
               <span className="text-destructive">{error}</span>
-            ) : settings.provider === "vibe" ? (
-              <span>
-                {gt`Audio plays on ${{ environment: selectedEnvironment?.label ?? gt`the selected environment` }}, not this device. Vibe summarizes the response before host narration.`}
-                {catalogRefreshing
-                  ? gt` Loading speech models…`
-                  : catalog.models.length === 0
-                    ? gt` No WAV narration models are configured. Refresh after changing the Vibe speech configuration.`
-                    : null}
-              </span>
-            ) : remote && prepared && catalogRefreshing ? (
-              gt`Loading speech models…`
-            ) : remote && prepared && catalog.models.length === 0 ? (
-              gt`No speech models are available. Check the provider configuration or refresh the catalog.`
             ) : (
               gt`Read completed replies with the play button beside Copy. Hosted providers receive the response text through the selected environment; a local model runs on it.`
             )
@@ -781,23 +716,10 @@ export function ReadAloudSettingsSection() {
                     else {
                       const [provider, ...rest] = value.split(":");
                       const environment = environments.find(
-                        (entry) =>
-                          entry.environmentId === (provider === "vibe" ? rest[0] : rest.join(":")),
+                        (entry) => entry.environmentId === rest.join(":"),
                       );
                       if (!environment) return;
-                      if (provider === "vibe") {
-                        const native = nativeNarrationProviders(environment.environmentId).find(
-                          (candidate) => candidate.instanceId === rest.slice(1).join(":"),
-                        );
-                        if (!native) return;
-                        change({
-                          provider: "vibe",
-                          environmentId: environment.environmentId,
-                          providerInstanceId: native.instanceId,
-                          model: "",
-                          voice: "",
-                        });
-                      } else if (provider === "local")
+                      if (provider === "local")
                         change({
                           provider: "local",
                           environmentId: environment.environmentId,
@@ -836,10 +758,7 @@ export function ReadAloudSettingsSection() {
                           ) : remote ? (
                             // The environment is muted, as in the transcription picker.
                             <T>
-                              <Var>
-                                {selectedNativeProvider?.displayName ??
-                                  READ_ALOUD_LABELS[settings.provider]}
-                              </Var>{" "}
+                              <Var>{READ_ALOUD_LABELS[settings.provider]}</Var>{" "}
                               <span className="text-muted-foreground">
                                 via{" "}
                                 <Var>
@@ -917,31 +836,6 @@ export function ReadAloudSettingsSection() {
                         ))}
                       </SelectGroup>
                     ))}
-                    {environments.map((environment) => {
-                      const providers = nativeNarrationProviders(environment.environmentId);
-                      if (providers.length === 0) return null;
-                      return (
-                        <SelectGroup key={`narration:${environment.environmentId}`}>
-                          <SelectGroupLabel>
-                            <T>
-                              Host narration on <Var>{environment.label}</Var> (audio plays there)
-                            </T>
-                          </SelectGroupLabel>
-                          {providers.map((provider) => (
-                            <SelectItem
-                              key={provider.instanceId}
-                              value={`vibe:${environment.environmentId}:${provider.instanceId}`}
-                              aria-label={gt`Narrate on ${{ environment: environment.label }} with ${{ provider: provider.displayName ?? provider.driver }}; audio plays on that environment`}
-                            >
-                              <span className="flex items-center gap-2">
-                                <SpeechProviderIcon provider="vibe" />
-                                {provider.displayName ?? provider.driver}
-                              </span>
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      );
-                    })}
                     {remote && !selectedEnvironment && (
                       <SelectItem value={source}>{gt`Chosen environment (unavailable)`}</SelectItem>
                     )}
@@ -970,35 +864,6 @@ export function ReadAloudSettingsSection() {
                   />
                   <TooltipPopup>
                     <T>Manage key</T>
-                  </TooltipPopup>
-                </Tooltip>
-              )}
-              {remote && prepared && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        size="icon-sm"
-                        type="button"
-                        variant="ghost"
-                        aria-label={gt`Refresh speech models`}
-                        disabled={catalogRefreshing}
-                        onClick={() => {
-                          refreshCatalog();
-                          if (cloudProvider) refreshKeys();
-                        }}
-                      >
-                        <RotateCwIcon
-                          aria-hidden
-                          className={`size-4 ${catalogRefreshing ? "animate-spin" : ""}`}
-                        />
-                      </Button>
-                    }
-                  />
-                  <TooltipPopup>
-                    {settings.provider === "vibe"
-                      ? gt`Refresh Vibe narration models`
-                      : gt`Refresh speech models`}
                   </TooltipPopup>
                 </Tooltip>
               )}
@@ -1042,35 +907,27 @@ export function ReadAloudSettingsSection() {
               onChanged={refreshCatalog}
             />
           )}
-          {(cloudProvider || settings.provider === "vibe") &&
-            catalog.supportsModelSelection &&
-            catalog.models.length > 0 && (
-              <SettingsRow
-                title={gt({ context: "text-to-speech model setting" })`Model`}
-                devicePreference
-                description={
-                  settings.provider === "vibe"
-                    ? gt`The configured Vibe speech alias that narrates on the selected environment.`
-                    : cloudProvider
-                      ? gt`The ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[cloudProvider] }} model that reads replies aloud.`
-                      : undefined
-                }
-                control={
-                  <div className="w-64 max-w-full">
-                    <CatalogCombobox
-                      items={catalog.models}
-                      value={model}
-                      onChange={(next) => {
-                        if (next && next !== model) change({ model: next, voice: "" });
-                      }}
-                      label={gt`Read-aloud model`}
-                      placeholder={gt`Search speech models`}
-                      empty={<T>No speech model matches.</T>}
-                    />
-                  </div>
-                }
-              />
-            )}
+          {cloudProvider && catalog.supportsModelSelection && catalog.models.length > 0 && (
+            <SettingsRow
+              title={gt({ context: "text-to-speech model setting" })`Model`}
+              devicePreference
+              description={gt`The ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[cloudProvider] }} model that reads replies aloud.`}
+              control={
+                <div className="w-64 max-w-full">
+                  <CatalogCombobox
+                    items={catalog.models}
+                    value={model}
+                    onChange={(next) => {
+                      if (next && next !== model) change({ model: next, voice: "" });
+                    }}
+                    label={gt`Read-aloud model`}
+                    placeholder={gt`Search speech models`}
+                    empty={<T>No speech model matches.</T>}
+                  />
+                </div>
+              }
+            />
+          )}
           {(settings.provider === "system" ||
             (catalog.supportsVoiceSelection && catalog.models.length > 0)) && (
             <SettingsRow
@@ -1106,32 +963,30 @@ export function ReadAloudSettingsSection() {
               }
             />
           )}
-          {settings.provider !== "vibe" && catalog.supportsSpeed !== false ? (
-            <SettingsRow
-              title={gt`Speed`}
-              devicePreference
-              description={gt`Playback speed.`}
-              control={
-                <Select
-                  value={String(settings.speed)}
-                  onValueChange={(value) => {
-                    if (value) change({ speed: Number(value) });
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Read-aloud speed`}>
-                    <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {READ_ALOUD_SPEEDS.map((speed) => (
-                      <SelectItem key={speed} value={String(speed)}>
-                        {speedFormat.format(speed)}×
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
-          ) : null}
+          <SettingsRow
+            title={gt`Speed`}
+            devicePreference
+            description={gt`Playback speed.`}
+            control={
+              <Select
+                value={String(settings.speed)}
+                onValueChange={(value) => {
+                  if (value) change({ speed: Number(value) });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Read-aloud speed`}>
+                  <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {READ_ALOUD_SPEEDS.map((speed) => (
+                    <SelectItem key={speed} value={String(speed)}>
+                      {speedFormat.format(speed)}×
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
           {prepared && catalog.wordTimingModel && (
             <WordTimingRow
               prepared={prepared}
@@ -1157,15 +1012,12 @@ export function ReadAloudSettingsSection() {
             description={
               state.id === "read-aloud-preview" && state.error
                 ? state.error
-                : settings.provider === "vibe"
-                  ? gt`Play a short sample on the selected environment. Audio plays there, not in this browser.`
-                  : gt`Play a short sample using the selected speech provider.`
+                : gt`Play a short sample using the selected speech provider.`
             }
             control={
               <Button
                 size="sm"
                 variant="outline"
-                disabled={previewUnavailable}
                 onClick={() =>
                   state.id === "read-aloud-preview" && state.status !== "error"
                     ? readAloudController.stop()
@@ -1177,12 +1029,8 @@ export function ReadAloudSettingsSection() {
                 }
               >
                 {state.id === "read-aloud-preview" && state.status !== "error"
-                  ? settings.provider === "vibe"
-                    ? gt`Stop host preview`
-                    : gt`Stop preview`
-                  : settings.provider === "vibe"
-                    ? gt`Play host preview`
-                    : gt`Play preview`}
+                  ? gt`Stop preview`
+                  : gt`Play preview`}
               </Button>
             }
           />

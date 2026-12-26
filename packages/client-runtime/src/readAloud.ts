@@ -12,14 +12,10 @@ import type * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import type { PreparedConnection } from "./connection/model.ts";
 import {
-  cancelVibeNarration,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
-  getVibeNarrationModels,
-  getVibeNarrationStatus,
   prepareSpeechSynthesis,
   startSpeechSynthesis,
-  startVibeNarration,
 } from "./voice-input/index.ts";
 import {
   READ_ALOUD_LEVEL_INTERVAL_MS,
@@ -172,59 +168,6 @@ export function createSystemSpeech(input: {
       };
     },
   };
-}
-
-/** Controls a route can honestly expose. Vibe plays on its host and returns no audio payload. */
-export function readAloudProviderCapabilities(provider: ReadAloudSettings["provider"]) {
-  const hostAudio = provider === "vibe";
-  return {
-    audioLocation: hostAudio ? ("environment" as const) : ("client" as const),
-    pause: !hostAudio,
-    seek: !hostAudio,
-    speed: !hostAudio,
-    wordHighlighting: !hostAudio,
-    levels: !hostAudio,
-    backgroundPlayback: !hostAudio,
-  };
-}
-
-/** Invalidates a dynamic catalog when its environment, route, or native provider instance changes. */
-export function readAloudCatalogKey(settings: ReadAloudSettings): string {
-  return JSON.stringify([settings.environmentId, settings.provider, settings.providerInstanceId]);
-}
-
-export function loadVibeNarrationCatalog(
-  prepared: PreparedConnection,
-  instance: ReadAloudSettings["providerInstanceId"],
-  run: RunEnvironmentSpeech,
-  signal: AbortSignal,
-) {
-  if (!instance) return Promise.reject(new Error("Choose a Vibe provider for host narration."));
-  return run(getVibeNarrationModels(prepared, instance), signal);
-}
-
-export function readAloudSelection(settings: ReadAloudSettings, catalog: SpeechSynthesisCatalog) {
-  const model = settings.model || catalog.defaultModel;
-  const selected = catalog.models.find((entry) => entry.id === model);
-  const unavailable =
-    (settings.provider === "vibe" || settings.provider === "mistral") &&
-    (!selected?.voices.length ||
-      Boolean(settings.voice && !selected.voices.includes(settings.voice)));
-  return { model, selected, unavailable };
-}
-
-/** Installed provider instances that advertise the public Vibe narration protocol. */
-export function vibeNarrationProviders<
-  T extends {
-    readonly enabled: boolean;
-    readonly installed: boolean;
-    readonly supportsVoiceNarration?: boolean | undefined;
-  },
->(providers: ReadonlyArray<T>): T[] {
-  return providers.filter(
-    (provider) =>
-      provider.enabled && provider.installed && provider.supportsVoiceNarration === true,
-  );
 }
 
 /** What a read-aloud message is reading now, for clients to highlight. */
@@ -435,8 +378,6 @@ export function createEnvironmentReadAloud(options: {
     const { provider } = settings;
     if (provider === "off") throw new Error("Enable read aloud in Settings → Voice.");
     if (provider === "system") throw new Error("System voices are read on this device.");
-    if (provider === "vibe")
-      throw new Error("Vibe narration plays on its host and has no client audio stream.");
     const prepared = connected(settings.environmentId);
     let pending = catalogs.get(signal);
     if (!pending) {
@@ -500,118 +441,6 @@ export function createEnvironmentReadAloud(options: {
             clock,
             levels,
           }),
-      };
-    },
-  };
-}
-
-/**
- * Host-side Vibe narration, followed through its public lifecycle API. There is deliberately no
- * URL, media clock, word timing, speed, or level stream: the selected environment plays the audio.
- */
-export function createEnvironmentVibeNarration(options: {
-  readonly connection: (environmentId: EnvironmentId) => PreparedConnection | null;
-  readonly run: RunEnvironmentSpeech;
-}) {
-  const catalogs = new WeakMap<
-    AbortSignal,
-    { readonly key: string; readonly pending: Promise<SpeechSynthesisCatalog> }
-  >();
-  return {
-    start: async (
-      text: string,
-      settings: ReadAloudSettings,
-      signal: AbortSignal,
-      from: number | undefined,
-    ): Promise<SpeechPlayback> => {
-      if (settings.provider !== "vibe")
-        throw new Error("Choose Vibe narration for host-side playback.");
-      if (from !== undefined)
-        throw new Error("Vibe narration cannot start in the middle of a response.");
-      const providerInstanceId = settings.providerInstanceId;
-      if (!providerInstanceId)
-        throw new Error("Choose a Vibe provider in Settings → Voice → Read aloud.");
-      const prepared = settings.environmentId ? options.connection(settings.environmentId) : null;
-      if (!prepared)
-        throw new Error("Connect to the read-aloud environment selected in Settings → Voice.");
-      const key = readAloudCatalogKey(settings);
-      let entry = catalogs.get(signal);
-      if (!entry || entry.key !== key) {
-        entry = {
-          key,
-          pending: options.run(getVibeNarrationModels(prepared, providerInstanceId), signal),
-        };
-        catalogs.set(signal, entry);
-      }
-      const catalog = await entry.pending;
-      signal.throwIfAborted();
-      if (catalog.error) throw new Error(catalog.error);
-      if (catalog.audioLocation !== "environment")
-        throw new Error("The selected Vibe provider did not return a host-narration catalog.");
-      const { model, selected } = readAloudSelection(settings, catalog);
-      // Keep the start response even if stopped mid-request. Its token is needed to silence the host.
-      const { token } = await options.run(
-        startVibeNarration(prepared, providerInstanceId, {
-          text,
-          model,
-          voice: settings.voice || selected?.voices[0] || "",
-        }),
-      );
-
-      const owner = new AbortController();
-      let settled = false;
-      const finished = Promise.withResolvers<void>();
-      const cancel = () => void options.run(cancelVibeNarration(prepared, token)).catch(() => {});
-      const stop = () => {
-        if (settled) return;
-        settled = true;
-        owner.abort();
-        signal.removeEventListener("abort", stop);
-        cancel();
-        finished.resolve();
-      };
-      if (signal.aborted) stop();
-      else signal.addEventListener("abort", stop, { once: true });
-
-      void (async () => {
-        let after = 0;
-        try {
-          while (!settled) {
-            const status = await options.run(
-              getVibeNarrationStatus(prepared, token, after),
-              owner.signal,
-            );
-            if (settled) return;
-            after = status.revision;
-            if (status.state === "active") continue;
-            settled = true;
-            signal.removeEventListener("abort", stop);
-            if (status.state === "done") finished.resolve();
-            else
-              finished.reject(
-                new Error(status.error || "Vibe could not narrate on the selected environment."),
-              );
-            return;
-          }
-        } catch (error) {
-          if (settled) return;
-          cancel();
-          settled = true;
-          signal.removeEventListener("abort", stop);
-          finished.reject(
-            error instanceof Error
-              ? error
-              : new Error("Vibe could not narrate on the selected environment."),
-          );
-        }
-      })();
-
-      return {
-        play: async () => {},
-        // The public Vibe protocol has no pause RPC. The shared controller hides this control.
-        pause: () => {},
-        stop,
-        finished: finished.promise,
       };
     },
   };
@@ -807,7 +636,7 @@ export function createReadAloudController(
     // Environments make speech picked up mid-sentence from the sentence's start, for context.
     // Platform engines cannot start partway into their audio, so they start at the word.
     const leadIn =
-      fromWord && settings.provider !== "system" && settings.provider !== "vibe"
+      fromWord && settings.provider !== "system"
         ? readAloudSentenceStart(speech.text, offset)
         : offset;
     spokenAt = offset;
@@ -817,12 +646,7 @@ export function createReadAloudController(
     let ahead: Promise<SpeechPlayback> | undefined;
     try {
       let bufferedSize: number | undefined;
-      if (
-        platform.bufferedChunkSize &&
-        settings.provider !== "system" &&
-        settings.provider !== "vibe" &&
-        settings.speed !== 1
-      ) {
+      if (platform.bufferedChunkSize && settings.provider !== "system" && settings.speed !== 1) {
         publish({ id, status: paused ? "paused" : "loading" });
         bufferedSize = await platform.bufferedChunkSize(settings, owner.signal);
         if (active !== owner) return;
@@ -930,19 +754,14 @@ export function createReadAloudController(
     },
     stop,
     pause() {
-      if (
-        disposing ||
-        reading?.settings.provider === "vibe" ||
-        !active ||
-        (state.status !== "playing" && state.status !== "loading")
-      )
+      if (disposing || !active || (state.status !== "playing" && state.status !== "loading"))
         return;
       paused = true;
       publish({ ...state, status: "paused" });
       if (!starting) playback?.pause();
     },
     async resume() {
-      if (reading?.settings.provider === "vibe" || state.status !== "paused" || !active) return;
+      if (state.status !== "paused" || !active) return;
       paused = false;
       if (resumePending) {
         const resume = resumePending;
@@ -990,7 +809,7 @@ export function createReadAloudController(
      * settings; null when it is not being read.
      */
     jump(id: string, from: number) {
-      return reading && reading.settings.provider !== "vibe" && isReading(id)
+      return reading && isReading(id)
         ? start(id, reading.markdown, reading.settings, from, false, undefined, reading.words)
         : null;
     },
@@ -1000,7 +819,7 @@ export function createReadAloudController(
      * not being read.
      */
     seek(id: string, from: number) {
-      if (!reading || reading.settings.provider === "vibe" || !isReading(id)) return null;
+      if (!reading || !isReading(id)) return null;
       const at = spokenWordStart(reading.speech, from);
       if (at === undefined) return null;
       if (at >= chunkFrom && at < chunkEnd && playback?.seek?.(at - chunkStart))
@@ -1009,7 +828,7 @@ export function createReadAloudController(
     },
     /** Reads on at `speed`; players that cannot change rate read again from the current word. */
     setSpeed(speed: number) {
-      if (!reading || reading.settings.provider === "vibe") return null;
+      if (!reading) return null;
       const current = reading;
       reading = { ...current, settings: { ...current.settings, speed } };
       if (playback?.setSpeed) {

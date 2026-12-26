@@ -1,5 +1,5 @@
 import {
-  cloudSpeechLanguagesFor,
+  cloudSpeechLanguages,
   effectiveSpeechLanguage,
   encodeSpeechPcm16,
 } from "@t3tools/shared/speech";
@@ -9,7 +9,6 @@ import {
   getEnvironmentSpeechStatus,
   getEnvironmentSpeechStreamUrl,
   openSpeechStream,
-  mistralRealtimeModel,
   throwIfVoiceTranscriptionAborted,
   transcribeEnvironmentPcm,
   type VoiceInputFailure,
@@ -37,7 +36,7 @@ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 export function createBrowserVoiceInputPlatform(input: {
   readonly prepared: PreparedConnection;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
-  /** The transcription model selected on this device. */
+  /** The exact OpenRouter model the grant names; required with that provider. */
   readonly cloudModel?: CloudSpeechModelId | undefined;
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
@@ -54,25 +53,6 @@ export function createBrowserVoiceInputPlatform(input: {
     const onStatus = input.getStatusListener?.();
     const recordingOptions = input.getTranscriptionOptions();
     const streamingEnabled = input.getStreamingEnabled();
-    const realtime =
-      input.cloudProvider === "mistral" ? mistralRealtimeModel(input.cloudModel) : undefined;
-    let live: ReturnType<typeof openSpeechStream> | undefined;
-    const openRealtime = async (model: string) => {
-      const url = await runEnvironmentSpeech(
-        getEnvironmentSpeechStreamUrl(input.prepared),
-        options,
-      );
-      return openSpeechStream({
-        url,
-        mistralModel: model,
-        options: recordingOptions,
-        canSend: input.hasAudioConsent,
-        signal: options.signal,
-        partialText: input.getPartialText?.() ?? true,
-        onText: input.onText,
-        onError: (error) => input.onError(messageFromError(error)),
-      });
-    };
     const transcribeRecording = async (
       uri: string,
       { signal: transcriptionSignal }: VoiceTranscriptionOptions,
@@ -80,12 +60,6 @@ export function createBrowserVoiceInputPlatform(input: {
       try {
         const response = await fetch(uri, { signal: transcriptionSignal });
         const recording = await response.arrayBuffer();
-        // Stop can beat the media ticket. Drain that short recording through the same model.
-        if (realtime) {
-          const stream = live ?? (await openRealtime(realtime));
-          stream.feed(new Float32Array(recording));
-          return stream.finish();
-        }
         // PCM16 halves the upload; older environments only take the recorder's Float32.
         const pcm = input.prepared.descriptor?.capabilities.voicePcm16
           ? { s16le: encodeSpeechPcm16(new Float32Array(recording)) }
@@ -133,22 +107,8 @@ export function createBrowserVoiceInputPlatform(input: {
         options,
       );
       throwIfVoiceTranscriptionAborted(options.signal);
-      if (realtime) {
-        await recording;
-        if (canStream()) {
-          live = await openRealtime(realtime);
-          return {
-            locale: recordingOptions.speechLanguage,
-            streaming: live,
-            transcribe: transcribeRecording,
-          };
-        }
-      }
       return {
-        locale: effectiveSpeechLanguage(
-          cloudSpeechLanguagesFor(input.cloudProvider),
-          recordingOptions.speechLanguage,
-        ),
+        locale: effectiveSpeechLanguage(cloudSpeechLanguages, recordingOptions.speechLanguage),
         transcribe: transcribeRecording,
       };
     }

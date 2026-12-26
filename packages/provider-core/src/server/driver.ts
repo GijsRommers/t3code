@@ -27,8 +27,6 @@ import type { ProviderDriverError } from "./errors.ts";
 import type { ManagedServerProvider } from "./snapshot.ts";
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import type { ProviderUsageReader } from "./usage.ts";
-import type { ProviderVoiceTranscription } from "./voiceTranscription.ts";
-import type { ProviderVoiceNarration } from "./voiceNarration.ts";
 
 export interface ProviderDriverMetadata {
   readonly displayName: string;
@@ -83,10 +81,6 @@ export interface ProviderInstance {
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly textGeneration: ProviderTextGeneration;
-  /** Records on the provider host; absent when the provider has no native dictation RPC. */
-  readonly voiceTranscription?: ProviderVoiceTranscription;
-  /** Narrates on the provider host; absent when its public RPC has no narration method. */
-  readonly voiceNarration?: ProviderVoiceNarration;
   /** Its text generation can investigate a checkout read-only, which review guides need. */
   readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;

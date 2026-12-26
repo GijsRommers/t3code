@@ -14,7 +14,6 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
   private var isLoaded = false
   private var didJustFinish = false
   private var errorMessage = ""
-  private var playbackRate = 1.0f
   private var listener: Callback<(status: AudioPlayerStatus) -> Unit>? = null
 
   private val ticker = object : Runnable {
@@ -72,7 +71,6 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
       if (!isLoaded) return@post
       didJustFinish = false
       runCatching { mp.start() }
-      runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackRate) }
       mainHandler.removeCallbacks(ticker)
       mainHandler.postDelayed(ticker, 250L)
       emitStatus()
@@ -96,18 +94,6 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
       if (!isLoaded) return@post
       didJustFinish = false
       runCatching { mp.seekTo(max(0, (seconds * 1000.0).toInt())) }
-      emitStatus()
-    }
-  }
-
-  override fun setRate(rate: Double) {
-    mainHandler.post {
-      if (!rate.isFinite()) return@post
-      playbackRate = rate.toFloat().coerceIn(0.1f, 4.0f)
-      val mp = player ?: return@post
-      if (isLoaded && mp.isPlaying) {
-        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackRate) }
-      }
       emitStatus()
     }
   }

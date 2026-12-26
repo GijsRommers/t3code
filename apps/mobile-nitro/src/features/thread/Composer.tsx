@@ -2013,9 +2013,6 @@ export const Composer = memo(function Composer(props: {
         />
       )}
       <ComposerFeedback composerKey={composerKey} />
-      {dictation.state.preview ? (
-        <ComposerNotice icon="mic" text={dictation.state.preview.slice(-140)} />
-      ) : null}
       {dictation.state.error !== null ? (
         dictation.state.errorCode === "no-speech" ? (
           <ComposerNotice icon="mic" text={dictation.state.error} />

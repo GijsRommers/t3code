@@ -37,8 +37,6 @@ If you sign in to a server from Vibe's own config while Vibe is working, the ser
 
 On Vibe 3.2.0 or later, [MCP apps](./html-renders.md#mcp-apps) from these servers appear below their tool calls. The T3 Code app asks before each tool an MCP app runs, because Vibe itself never asks and doesn't say which ones only read. Apps from Mistral connectors, and from tools a Vibe subagent calls, show as ordinary tool calls.
 
-## Usage and voice
+## Usage
 
 Use `/usage` to check your monthly allowance and any weekly cap. If both are exhausted, the later reset determines when work can resume. If Vibe reports a limit and a future reset time, choose **Resume at reset** to retry automatically or **Snooze until reset** to hide the thread until then. A temporary rate limit usually clears sooner. Wait briefly and try again.
-
-[Native dictation](./voice-input.md) uses Vibe's account and the microphone on the computer running Vibe. If the allowance runs out, choose another provider in **Settings → Voice**. Mistral cloud dictation uses a separately configured API key. For spoken replies, see [Read replies aloud](./composer.md#read-replies-aloud).

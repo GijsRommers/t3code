@@ -2,30 +2,16 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { EnvironmentId, NonNegativeInt } from "./baseSchemas.ts";
-import { ProviderInstanceId } from "./providerInstance.ts";
-import { CloudSpeechProvider, MistralErrorFields, mistralIssueMessage } from "./speech.ts";
+import { CloudSpeechProvider } from "./speech.ts";
 /** Hosted read-aloud APIs. OpenAI is left out: its speech models shut down on 6 January 2027. */
-export const CloudSpeechSynthesisProvider = Schema.Literals([
-  "xai",
-  "openrouter",
-  "elevenlabs",
-  "mistral",
-]);
+export const CloudSpeechSynthesisProvider = Schema.Literals(["xai", "openrouter", "elevenlabs"]);
 export type CloudSpeechSynthesisProvider = typeof CloudSpeechSynthesisProvider.Type;
-/** `local` runs a downloaded model on the selected environment; the rest are hosted MP3 APIs. */
+/** `local` runs a downloaded model on the selected environment; the rest are hosted APIs. */
 export const SpeechSynthesisProvider = Schema.Union([
   CloudSpeechSynthesisProvider,
   Schema.Literal("local"),
 ]);
 export type SpeechSynthesisProvider = typeof SpeechSynthesisProvider.Type;
-/** Host-side Vibe narration is a separate lifecycle-only route, never an MP3 synthesis provider. */
-export const VibeNarrationProvider = Schema.Literal("vibe");
-export type VibeNarrationProvider = typeof VibeNarrationProvider.Type;
-export const SpeechSynthesisErrorProvider = Schema.Union([
-  SpeechSynthesisProvider,
-  VibeNarrationProvider,
-]);
-export type SpeechSynthesisErrorProvider = typeof SpeechSynthesisErrorProvider.Type;
 export const READ_ALOUD_LABELS = {
   off: "Off",
   system: "System voices",
@@ -33,8 +19,6 @@ export const READ_ALOUD_LABELS = {
   xai: "Grok TTS",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
-  mistral: "Mistral",
-  vibe: "Vibe narration",
 } as const;
 
 export const ReadAloudSettings = Schema.Struct({
@@ -47,20 +31,9 @@ export const ReadAloudSettings = Schema.Struct({
     "xai",
     "openrouter",
     "elevenlabs",
-    "mistral",
-    "vibe",
   ]).pipe(
     Schema.decodeTo(
-      Schema.Literals([
-        "off",
-        "system",
-        "local",
-        "xai",
-        "openrouter",
-        "elevenlabs",
-        "mistral",
-        "vibe",
-      ]),
+      Schema.Literals(["off", "system", "local", "xai", "openrouter", "elevenlabs"]),
       SchemaTransformation.transform({
         decode: (value) => (value === "chatgpt" || value === "openai" ? ("off" as const) : value),
         encode: (value) => value,
@@ -68,8 +41,6 @@ export const ReadAloudSettings = Schema.Struct({
     ),
   ),
   environmentId: Schema.NullOr(EnvironmentId),
-  /** The Vibe instance for host-side narration; cloud and local routes leave it unset. */
-  providerInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   model: Schema.String.check(Schema.isMaxLength(160)),
   voice: Schema.String.check(Schema.isMaxLength(160)),
   speed: Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 1.5 })),
@@ -112,34 +83,6 @@ export const SpeechSynthesisRequest = Schema.Struct({
 export type SpeechSynthesisRequest = typeof SpeechSynthesisRequest.Type;
 /** Single-purpose credential for `SPEECH_SYNTHESIS_AUDIO_PATH`, so media elements need no headers. */
 export const SpeechSynthesisStream = Schema.Struct({ token: Schema.String });
-/**
- * Host-side Vibe narration. The public Vibe RPC has no audio payload, so this is deliberately not
- * a SpeechSynthesisRequest or an MP3 stream: clients can only follow and cancel the host playback.
- */
-export const VibeNarrationRequest = Schema.Struct({
-  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(SPEECH_SYNTHESIS_MAX_TEXT)),
-  model: Schema.String.check(Schema.isMaxLength(160)),
-  /** Must be the voice configured for the selected alias; Vibe has no public voice-list RPC. */
-  voice: Schema.String.check(Schema.isMaxLength(160)),
-  userMessage: Schema.optionalKey(
-    Schema.String.check(Schema.isMaxLength(SPEECH_SYNTHESIS_MAX_TEXT)),
-  ),
-});
-export type VibeNarrationRequest = typeof VibeNarrationRequest.Type;
-export const VibeNarrationStream = Schema.Struct({ token: Schema.String });
-export const VibeNarrationStatusRequest = Schema.Struct({
-  token: Schema.String,
-  after: NonNegativeInt,
-});
-/** Long-poll lifecycle state. Unknown and expired tokens read as done, never as new playback. */
-export const VibeNarrationStatus = Schema.Struct({
-  state: Schema.Literals(["active", "done", "error"]),
-  revision: NonNegativeInt,
-  /** A safe, server-authored message; provider diagnostics never cross the wire. */
-  error: Schema.optionalKey(Schema.String),
-});
-export type VibeNarrationStatus = typeof VibeNarrationStatus.Type;
-export const VibeNarrationCancelRequest = Schema.Struct({ token: Schema.String });
 /**
  * Where a provider's word timings come from: `provider` timestamps from its API, `boundary`
  * events from a platform voice, or an `estimated` spread of the text over the audio.
@@ -218,13 +161,6 @@ export const SpeechSynthesisCatalog = Schema.Struct({
   supportsModelSelection: Schema.Boolean,
   supportsVoiceSelection: Schema.Boolean,
   speedAppliedByProvider: Schema.Boolean,
-  /** Where playback happens. The default is client playback from an MP3 stream. */
-  audioLocation: Schema.optionalKey(Schema.Literals(["client", "environment"])),
-  /** The provider instance for host-side narration, when the route has one. */
-  providerInstanceId: Schema.optionalKey(ProviderInstanceId),
-  /** False when the route has no client playback rate control, such as Vibe narration. */
-  supportsSpeed: Schema.optionalKey(Schema.Boolean),
-  /** False when the provider has no language field in its public request protocol. */
   /** Absent when the timings are `estimated`. */
   wordTimings: Schema.optionalKey(ReadAloudWordTimings),
   /**
@@ -238,10 +174,6 @@ export const SpeechSynthesisCatalog = Schema.Struct({
       id: Schema.String,
       name: Schema.String,
       description: Schema.optionalKey(Schema.String),
-      /** The configured provider and format for dynamic native catalogs. */
-      provider: Schema.optionalKey(Schema.String),
-      providerName: Schema.optionalKey(Schema.String),
-      responseFormat: Schema.optionalKey(Schema.String),
       voices: Schema.Array(Schema.String),
       /** Display names for voices whose ids are opaque. */
       voiceNames: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -274,8 +206,7 @@ export const EMPTY_SPEECH_SYNTHESIS_CATALOG: SpeechSynthesisCatalog = {
 export class SpeechSynthesisError extends Schema.TaggedError<SpeechSynthesisError>()(
   "SpeechSynthesisError",
   {
-    provider: SpeechSynthesisErrorProvider,
-    ...MistralErrorFields,
+    provider: SpeechSynthesisProvider,
     cause: Schema.optionalKey(Schema.Defect()),
     reason: Schema.Literals([
       "missing-key",
@@ -291,26 +222,6 @@ export class SpeechSynthesisError extends Schema.TaggedError<SpeechSynthesisErro
   { httpApiStatus: 422 },
 ) {
   override get message() {
-    if (this.provider === "mistral" && this.mistralIssue)
-      return mistralIssueMessage(this.mistralIssue, this.retryAt);
-    if (this.provider === "vibe") {
-      switch (this.reason) {
-        case "missing-key":
-        case "unreadable-key":
-        case "rejected-key":
-          return "Configure Mistral Vibe on the selected environment, then try again.";
-        case "key-changed":
-          return "The Vibe session changed. Start reading again.";
-        case "rate-limit":
-          return "Vibe reached a usage limit. Try again later.";
-        case "model-unavailable":
-          return "Choose an available Vibe speech model in Settings → Voice.";
-        case "missing-model":
-          return "Choose an available Vibe speech model in Settings → Voice.";
-        case "unavailable":
-          return "Vibe could not narrate on the selected environment. Try again later.";
-      }
-    }
     const name = READ_ALOUD_LABELS[this.provider];
     switch (this.reason) {
       case "missing-key":
@@ -324,9 +235,7 @@ export class SpeechSynthesisError extends Schema.TaggedError<SpeechSynthesisErro
       case "rate-limit":
         return `${name} reached a usage limit. Try again later.`;
       case "model-unavailable":
-        return this.provider === "mistral"
-          ? "Choose an available Mistral speech model or voice in Settings → Voice."
-          : `Choose an available ${name} speech model in Settings → Voice.`;
+        return `Choose an available ${name} speech model in Settings → Voice.`;
       case "missing-model":
         return "Download a local speech model in Settings → Voice.";
       case "unavailable":

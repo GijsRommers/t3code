@@ -1,5 +1,15 @@
 import * as NodeUtil from "node:util";
+import type {
+  OrchestrationV2ProviderGoal,
+  OrchestrationV2ProviderTurn,
+} from "@t3tools/contracts/orchestrationV2";
+import type { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { PublicGoal, PublicSessionState } from "@t3tools/vibe-app-server/client";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+
+import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import { asRecord } from "./record.ts";
 
 export const goalHooks = ["pre_agent", "pre_llm", "pre_tool"].map((type) => ({
@@ -130,3 +140,109 @@ export function matchesGoalCallback(
           asRecord(asRecord(effect["detail"])?.["input"])?.["questions"],
         );
 }
+
+export const providerGoalFromVibe = (goal: PublicGoal): OrchestrationV2ProviderGoal => ({
+  objective: goal.objective,
+  status: goal.status,
+  tokensUsed: Math.max(0, goal.tokensUsed),
+  tokenBudget: goal.tokenBudget ?? null,
+  timeUsedSeconds: Math.max(0, goal.timeUsedSeconds),
+});
+
+export const describeVibeGoal = (goal: PublicGoal) =>
+  `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;
+
+/** Answers a `/goal` command that starts no native turn with a turn of its own. */
+export const completeGoalControlTurn = Effect.fnUntraced(function* (
+  emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>,
+  derive: IdAllocatorV2["Service"]["derive"],
+  turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+  reply: string | null,
+) {
+  const now = yield* DateTime.now;
+  const nativeId = `goal-command:${turnInput.attemptId}`;
+  const providerTurn = {
+    id: derive.providerTurn({ driver: VIBE_PROVIDER, nativeTurnId: nativeId }),
+    providerThreadId: turnInput.providerThread.id,
+    nodeId: turnInput.rootNodeId,
+    runAttemptId: turnInput.attemptId,
+    nativeTurnRef: null,
+    ordinal: turnInput.providerTurnOrdinal,
+    status: "running",
+    startedAt: now,
+    completedAt: null,
+  } satisfies OrchestrationV2ProviderTurn;
+  yield* emit({
+    type: "provider_turn.updated",
+    driver: VIBE_PROVIDER,
+    threadId: turnInput.threadId,
+    providerTurn,
+  });
+  if (reply !== null) {
+    const itemIdentity = {
+      driver: VIBE_PROVIDER,
+      providerThreadId: turnInput.providerThread.id,
+      nativeItemId: nativeId,
+    };
+    const messageId = derive.messageFromProviderItem(itemIdentity);
+    yield* emit({
+      type: "message.updated",
+      driver: VIBE_PROVIDER,
+      message: {
+        id: messageId,
+        threadId: turnInput.threadId,
+        runId: turnInput.runId,
+        nodeId: turnInput.rootNodeId,
+        role: "assistant",
+        createdBy: "agent",
+        creationSource: "provider",
+        text: reply,
+        attachments: [],
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    yield* emit({
+      type: "turn_item.updated",
+      driver: VIBE_PROVIDER,
+      turnItem: {
+        id: derive.turnItemFromProviderItem(itemIdentity),
+        threadId: turnInput.threadId,
+        runId: turnInput.runId,
+        nodeId: turnInput.rootNodeId,
+        providerThreadId: turnInput.providerThread.id,
+        providerTurnId: providerTurn.id,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "assistant_message",
+        messageId,
+        text: reply,
+        textOmitted: true,
+        streaming: false,
+      },
+    });
+  }
+  yield* emit({
+    type: "provider_turn.updated",
+    driver: VIBE_PROVIDER,
+    threadId: turnInput.threadId,
+    providerTurn: { ...providerTurn, status: "completed", completedAt: now },
+  });
+  yield* emit({
+    type: "turn.terminal",
+    driver: VIBE_PROVIDER,
+    providerThreadId: turnInput.providerThread.id,
+    providerTurnId: providerTurn.id,
+    runOrdinal: turnInput.runOrdinal,
+    status: "completed",
+    failure: null,
+    threadDisposition: "reusable",
+  });
+});

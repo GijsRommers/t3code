@@ -26,8 +26,8 @@ export const VibeSettings = makeProviderSettingsSchema(
     ),
     binaryPath: makeBinaryPathSetting("vibe-app-server").pipe(
       Schema.annotateKey({
-        title: "Binary path",
-        description: "Path to the Mistral Vibe app server binary.",
+        title: "Command",
+        description: "Program to run, as a name or a full path.",
         providerSettingsForm: { placeholder: "vibe-app-server", clearWhenEmpty: "omit" },
       }),
     ),
@@ -72,9 +72,8 @@ export const VibeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Auto-compact after",
-        description:
-          "Compact after 10,000 to 1,000,000 tokens. Vibe adjusts a value the model can't use. Leave empty to use each model's default.",
-        providerSettingsForm: { placeholder: "e.g. 300000", clearWhenEmpty: "omit" },
+        description: "From 10,000 to 1,000,000 tokens.",
+        providerSettingsForm: { placeholder: "e.g. 300000", short: true, clearWhenEmpty: "omit" },
       }),
     ),
     customModels: Schema.Array(CustomModelSetting).pipe(

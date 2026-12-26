@@ -1,6 +1,6 @@
 import type { BackgroundScope } from "@t3tools/contracts/background";
-import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ServerSettings, ServerSettingsError } from "@t3tools/contracts/settings";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import * as Context from "effect/Context";
@@ -51,6 +51,11 @@ export class ProviderHost extends Context.Service<
     readonly isBaseDirShared?: Effect.Effect<boolean>;
     /** Absolute attachment path, or null if the ID does not resolve inside attachmentsDir. */
     readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
+    /** Whether the absolute path is a file attached to this thread, or the text taken from one. */
+    readonly canReadThreadAttachment?: (
+      threadId: ThreadId,
+      attachmentPath: string,
+    ) => Effect.Effect<boolean>;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
     /**
      * Stores the `ui://` document an MCP server supplied for its tool call, so clients can show it.

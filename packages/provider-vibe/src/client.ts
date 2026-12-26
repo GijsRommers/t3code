@@ -11,16 +11,13 @@ export const vibeClient = defineProviderClient({
   acpRegistryAgentIds: ["mistral-vibe"],
   settingsSchema: VibeSettings,
   badgeLabel: "Early Access",
-  environmentFields: [
-    {
-      name: "MISTRAL_API_KEY",
-      label: "Mistral API key",
-      description:
-        "Optional. La Plateforme API key used by vibe-app-server instead of an interactive login.",
-      placeholder: "Paste API key",
-      sensitive: true,
-    },
-  ],
+  signInKey: {
+    name: "MISTRAL_API_KEY",
+    label: "API key",
+    placeholder: "Paste API key",
+    action: "Use API key",
+    choice: "Sign in, or use an API key.",
+  },
   icon: {
     viewBox: "0 0 32 32",
     fill: { light: "#FA500F", dark: "#FA500F" },

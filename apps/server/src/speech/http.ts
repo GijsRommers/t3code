@@ -31,6 +31,7 @@ import {
   failEnvironmentInvalidRequest,
   requireEnvironmentScope,
 } from "../auth/http.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
@@ -167,6 +168,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     const synthesisStreams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
     const vibeNarration = yield* VibeNarration.VibeNarrationStreams;
     const mathSpeech = yield* MathSpeech.MathSpeech;
+    const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const mapInstallError =
       (includeDownloadDetail = false) =>
       <A, R>(effect: Effect.Effect<A, LocalSpeechSynthesis.LocalSynthesisInstallError, R>) =>
@@ -494,6 +496,15 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.prepareModel")(function* (args) {
           yield* guard(args.endpoint.identifier);
           yield* speech.prepareModel.pipe(mapSpeechError);
+        }),
+      )
+      .handle(
+        "prepareProviderDictation",
+        Effect.fn("environment.voice.prepareProviderDictation")(function* (args) {
+          yield* guard(args.endpoint.identifier);
+          const instance = yield* instances.getInstance(args.params.providerInstanceId);
+          if (instance?.enabled && instance.voiceTranscription)
+            yield* instance.voiceTranscription.prepare;
         }),
       )
       .handle(

@@ -335,7 +335,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           CodexDriver.create(input).pipe(
             Effect.map(({ investigatesCheckout: _, ...instance }) => ({
               ...instance,
-              voiceTranscription: { start: () => Effect.die("unused in this test") },
+              voiceTranscription: {
+                prepare: Effect.void,
+                start: () => Effect.die("unused in this test"),
+              },
             })),
           ),
       };

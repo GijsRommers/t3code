@@ -28,6 +28,8 @@ export interface ProviderVoiceTranscriptionStream {
 }
 
 export interface ProviderVoiceTranscription {
+  /** Starts the provider without opening the microphone, so a following `start` is quick. */
+  readonly prepare: Effect.Effect<void>;
   /**
    * Starts recording on the machine hosting the provider. The returned stream's scope owns the
    * provider process and cancels recording when that scope closes.

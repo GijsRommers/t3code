@@ -1081,6 +1081,18 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
+    HttpApiEndpoint.post(
+      "prepareProviderDictation",
+      "/api/voice/dictation/:providerInstanceId/prepare",
+      {
+        headers: OptionalBearerHeaders,
+        params: Schema.Struct({ providerInstanceId: ProviderInstanceId }),
+        success: HttpApiSchema.NoContent,
+        error: EnvironmentScopedOperationErrors,
+      },
+    ).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     HttpApiEndpoint.post("unloadModel", "/api/voice/models/unload", {
       headers: OptionalBearerHeaders,
       success: Schema.Void,

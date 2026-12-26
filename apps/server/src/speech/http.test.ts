@@ -217,6 +217,7 @@ const makeVoiceRoutes = (options: {
   const cloudLayer = makeCloudSpeech(options.cloud);
   return HttpApiBuilder.layer(HttpApi.make("environment").add(EnvironmentVoiceHttpApi)).pipe(
     Layer.provide(speechHttpApiLayer),
+    Layer.provide(ProviderInstanceRegistry.layerEmpty),
     Layer.provide(
       OpenRouterSignIn.layer.pipe(
         Layer.provide(cloudLayer),

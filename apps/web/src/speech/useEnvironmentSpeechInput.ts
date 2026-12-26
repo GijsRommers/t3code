@@ -7,6 +7,7 @@ import {
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
+  prepareProviderDictation,
   prewarmEnvironmentSpeech,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
@@ -836,16 +837,15 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     start,
     rawAudio,
     prewarm: useStableCallback(() => {
-      if (
-        rawAudio ||
-        !grantId ||
-        !prepared ||
-        cloudProvider ||
-        providerInstanceId ||
-        onDevice ||
-        state.phase !== "idle"
-      )
+      if (rawAudio || !grantId || !prepared || cloudProvider || onDevice || state.phase !== "idle")
         return;
+      if (providerInstanceId) {
+        // Best effort: pressing the mic starts the provider itself and reports what goes wrong.
+        void runEnvironmentSpeech(prepareProviderDictation(prepared, providerInstanceId)).catch(
+          () => undefined,
+        );
+        return;
+      }
       // A cached missing-model status can predate a model selection; the environment decides.
       if (currentStatus?.supported === false) return;
       prewarmEnvironmentSpeech(prepared, runEnvironmentSpeech, bindAudioGrant(grantId));

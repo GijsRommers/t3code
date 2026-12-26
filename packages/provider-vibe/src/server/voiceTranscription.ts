@@ -73,12 +73,18 @@ export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make
   input: VibeVoiceInput,
 ) {
   const worker = yield* RcRef.make({
-    idleTimeToLive: "1 minute",
+    idleTimeToLive: "10 minutes",
     acquire: Effect.gen(function* () {
       const { client, sessionId } = yield* startVibeVoiceWorker(input, "t3-code-dictation");
       const terminated = yield* client.awaitTermination.pipe(Effect.ignore, Effect.forkScoped);
       return { client, sessionId, terminated };
     }),
+  });
+  const liveWorker = Effect.gen(function* () {
+    const current = yield* RcRef.get(worker);
+    if (!current.terminated.pollUnsafe()) return current;
+    yield* RcRef.invalidate(worker);
+    return yield* RcRef.get(worker);
   });
   // Vibe's microphone and delta notifications are process-wide, without recording IDs.
   const microphone = yield* Semaphore.make(1);
@@ -88,12 +94,7 @@ export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make
         held ? microphone.release(1) : Effect.void,
       );
       if (!acquired) return yield* voiceError("Vibe is already recording.");
-      let current = yield* RcRef.get(worker);
-      if (current.terminated.pollUnsafe()) {
-        yield* RcRef.invalidate(worker);
-        current = yield* RcRef.get(worker);
-      }
-      const { client, sessionId } = current;
+      const { client, sessionId } = yield* liveWorker;
       // A realtime connection can close without a billing error. Read the allowance only on
       // failure, outside the JSON-RPC notification handler that also delivers account/read.
       const allowanceFailure = yield* Effect.cached(
@@ -221,5 +222,8 @@ export const makeVibeVoiceTranscription = Effect.fn("VibeVoiceTranscription.make
     (effect) => effect.pipe(Effect.mapError(mapVoiceError)),
   );
 
-  return { start } satisfies ProviderVoiceTranscription;
+  return {
+    prepare: liveWorker.pipe(Effect.scoped, Effect.ignore),
+    start,
+  } satisfies ProviderVoiceTranscription;
 });

@@ -126,7 +126,7 @@ it.effect("reports a Vibe process exit while recording without waiting for Stop"
 );
 
 it.effect(
-  "discards cancelled workers immediately and expires stopped workers after idle time",
+  "discards cancelled workers immediately and keeps prepared and stopped workers until idle",
   () =>
     Effect.gen(function* () {
       const running = yield* fakeVibeProcess((method) => {
@@ -136,11 +136,17 @@ it.effect(
         return undefined;
       });
       const start = running.service.start({ cwd: "/tmp", language: "auto" });
+      yield* running.service.prepare;
+      expect(running.seenRequests.map(({ method }) => method)).toEqual([
+        "initialize",
+        "session/start",
+      ]);
       yield* Effect.scoped(start);
+      expect(running.count()).toBe(1);
       expect(yield* running.hasExited).toBe(true);
       yield* Effect.scoped(start.pipe(Effect.flatMap((stream) => stream.stop)));
       expect(yield* running.hasExited).toBe(false);
-      yield* TestClock.adjust("61 seconds");
+      yield* TestClock.adjust("11 minutes");
       expect(yield* running.hasExited).toBe(true);
     }),
 );

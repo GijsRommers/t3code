@@ -490,6 +490,20 @@ export function prewarmEnvironmentSpeech(
     });
 }
 
+/** Starts the provider that records on this machine ahead of a dictation. */
+export const prepareProviderDictation = (
+  prepared: PreparedConnection,
+  providerInstanceId: ProviderInstanceId,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.prepareProviderDictation({ params: { providerInstanceId } }),
+    run: ({ client, headers }) =>
+      client.prepareProviderDictation({ headers, params: { providerInstanceId } }),
+  });
+
 export const unloadEnvironmentSpeechModel = (prepared: PreparedConnection) =>
   request({
     group: "voice",

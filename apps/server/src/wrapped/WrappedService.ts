@@ -1,11 +1,7 @@
-import {
-  type WrappedHistory,
-  type WrappedModel,
-  WrappedReadError,
-} from "@t3tools/contracts/wrapped";
+import { type WrappedHistory, WrappedReadError } from "@t3tools/contracts/wrapped";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import { COMPARED_FROM, WRAPPED_FROM, WRAPPED_UNTIL } from "@t3tools/shared/wrappedEveryone";
-import { wrappedFamilyOf } from "@t3tools/shared/wrappedReport";
+import { sentFamily, wrappedFamilyOf } from "@t3tools/shared/wrappedReport";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -184,15 +180,20 @@ const make = Effect.gen(function* () {
       threads.set(id, index);
       return index;
     };
-    const models: WrappedModel[] = [];
+    const models: Array<WrappedHistory["models"][number]> = [];
     const modelIndexes = new Map<string, number>();
     const model = (driver: string | null, id: string | null) => {
-      const named = id === null ? null : resolveModel(id);
+      if (id === null) return undefined;
+      // Vibe's list holds models from the user's own config, so its models go by "Vibe".
+      const named =
+        wrappedFamilyOf(driver, id) === "vibe" ? { slug: "vibe", name: "Vibe" } : resolveModel(id);
       if (!named) return undefined;
       const known = modelIndexes.get(named.name);
       if (known !== undefined) return known;
       modelIndexes.set(named.name, models.length);
-      return models.push({ name: named.name, family: wrappedFamilyOf(driver, named.slug) }) - 1;
+      return (
+        models.push({ name: named.name, ...sentFamily(wrappedFamilyOf(driver, named.slug)) }) - 1
+      );
     };
 
     const rateCache = new Map<string, ReturnType<typeof lookupRate>>();
@@ -286,6 +287,10 @@ const make = Effect.gen(function* () {
     const prompts = promptRows
       .map((row): WrappedHistory["prompts"][number] => {
         const named = model(row.driver, row.model);
+        const { family: f, vibe }: Omit<WrappedHistory["models"][number], "name"> =
+          named === undefined
+            ? sentFamily(wrappedFamilyOf(row.driver, row.model ?? ""))
+            : models[named]!;
         const typed =
           row.firstCharacter !== "/" &&
           !row.messageId.startsWith("async-answer:") &&
@@ -293,10 +298,8 @@ const make = Effect.gen(function* () {
         return {
           t: thread(row.threadId),
           at: Date.parse(row.sentAt),
-          f:
-            named === undefined
-              ? wrappedFamilyOf(row.driver, row.model ?? "")
-              : models[named]!.family,
+          f,
+          ...(vibe ? { vibe } : {}),
           // A thread without stored runs only knows the last model it used.
           ...(row.runId === null || named === undefined ? {} : { m: named }),
           ...(row.source === "mobile" ? { phone: 1 } : {}),

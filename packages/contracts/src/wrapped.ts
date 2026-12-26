@@ -2,8 +2,11 @@ import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-/** Who made a model, or for other labs' models the provider that ran it. */
-export const WrappedFamily = Schema.Literals([
+/**
+ * Who made a model, or for other labs' models the provider that ran it. Clients reject a history
+ * with a family they do not know, so Vibe is sent as "other" with a marker.
+ */
+const SentFamily = Schema.Literals([
   "claude",
   "codex",
   "gemini",
@@ -15,10 +18,13 @@ export const WrappedFamily = Schema.Literals([
   "fx",
   "other",
 ]);
-export type WrappedFamily = typeof WrappedFamily.Type;
+const VibeMarker = Schema.optionalKey(Schema.Literal(1));
+export type WrappedFamily = typeof SentFamily.Type | "vibe";
 
-export const WrappedModel = Schema.Struct({ name: TrimmedNonEmptyString, family: WrappedFamily });
-export type WrappedModel = typeof WrappedModel.Type;
+export interface WrappedModel {
+  readonly name: string;
+  readonly family: WrappedFamily;
+}
 
 /** An index into the history's `threads` or `models`. */
 const WrappedIndex = NonNegativeInt;
@@ -31,13 +37,16 @@ const WrappedMillis = NonNegativeInt;
  */
 export const WrappedHistory = Schema.Struct({
   threads: Schema.Array(Schema.String),
-  models: Schema.Array(WrappedModel),
+  models: Schema.Array(
+    Schema.Struct({ name: TrimmedNonEmptyString, family: SentFamily, vibe: VibeMarker }),
+  ),
   /** Everything the user sent, oldest first. */
   prompts: Schema.Array(
     Schema.Struct({
       t: WrappedIndex,
       at: WrappedMillis,
-      f: WrappedFamily,
+      f: SentFamily,
+      vibe: VibeMarker,
       m: Schema.optionalKey(WrappedIndex),
       phone: Schema.optionalKey(Schema.Literal(1)),
       /** Set for answers to agents and slash commands, which only count in comparisons. */

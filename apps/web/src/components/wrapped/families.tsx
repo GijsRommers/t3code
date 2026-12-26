@@ -67,6 +67,7 @@ const FAMILY: Record<WrappedFamily, Family> = {
   muse: provider("muse", "#FF8DB8", "#BE185D"),
   pi: provider("pi", "#A5D86E", "#4D7C0F"),
   fx: provider("fx", "#7DD3FC", "#0369A1"),
+  vibe: provider("vibe", "#E5383B", "#8B0F14"),
   other: { name: "", logo: null, dark: "#8A90A0", light: "#8A90A0" },
 };
 

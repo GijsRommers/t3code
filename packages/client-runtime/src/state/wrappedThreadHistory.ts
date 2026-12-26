@@ -3,7 +3,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import type { WrappedHistory, WrappedModel } from "@t3tools/contracts/wrapped";
+import type { WrappedHistory } from "@t3tools/contracts/wrapped";
 import {
   COMPARED_FROM,
   EVERYONE,
@@ -12,6 +12,7 @@ import {
 } from "@t3tools/shared/wrappedEveryone";
 import {
   WRAPPED_VENDOR_NAMES,
+  sentFamily,
   wrappedFamilyOf,
   wrappedModelName,
 } from "@t3tools/shared/wrappedReport";
@@ -86,7 +87,7 @@ function makeModels(providers: ServerConfig["providers"]) {
       if (shown !== undefined) names.set(slug, shown);
     }
   }
-  const models: WrappedModel[] = [];
+  const models: Array<WrappedHistory["models"][number]> = [];
   const indexes = new Map<string, number>();
   return {
     models,
@@ -97,7 +98,7 @@ function makeModels(providers: ServerConfig["providers"]) {
       const known = indexes.get(name);
       if (known !== undefined) return known;
       indexes.set(name, models.length);
-      return models.push({ name, family: wrappedFamilyOf(driver, id) }) - 1;
+      return models.push({ name, ...sentFamily(wrappedFamilyOf(driver, id)) }) - 1;
     },
   };
 }
@@ -153,10 +154,14 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
       if (!CLIENT_MESSAGE_ID.test(run.userMessageId) || !within(at, FROM)) continue;
       const driver = driverOf(run.providerInstanceId);
       const m = indexOf(driver, run.modelSelection.model);
+      const { family: f, ...marker } = sentFamily(
+        wrappedFamilyOf(driver, run.modelSelection.model),
+      );
       prompts.push({
         t: thread(id),
         at,
-        f: wrappedFamilyOf(driver, run.modelSelection.model),
+        f,
+        ...marker,
         ...(m === undefined ? {} : { m }),
       });
     }

@@ -24,6 +24,7 @@ const DRIVER_FAMILY: Readonly<Record<string, WrappedFamily>> = {
   muse: "muse",
   pi: "pi",
   fx: "fx",
+  vibe: "vibe",
 };
 
 /**
@@ -45,6 +46,10 @@ export function wrappedFamilyOf(driver: string | null, model: string): WrappedFa
   if (/muse/i.test(model)) return "muse";
   return (driver !== null && DRIVER_FAMILY[driver]) || "other";
 }
+
+/** A family as `WrappedHistory` holds it. `mergeHistories` turns it back. */
+export const sentFamily = (family: WrappedFamily) =>
+  family === "vibe" ? ({ family: "other", vibe: 1 } as const) : { family };
 
 /**
  * "Claude Opus 5.5" and "Gemini 3.8 Flash (High)" are "Opus 5.5" and "Gemini 3.8 Flash" here.
@@ -662,17 +667,17 @@ function mergeHistories(histories: ReadonlyArray<WrappedHistory>) {
     };
     const thread = (index: number) => history.threads[index] ?? "";
     // Older servers and years saved earlier can spell a model another way.
-    const models = history.models.map(({ name, family }) => ({
+    const models = history.models.map(({ name, family, vibe }): WrappedModel => ({
       name: wrappedModelName(name),
-      family,
+      family: vibe ? "vibe" : family,
     }));
     const model = (index: number | undefined) => (index === undefined ? undefined : models[index]);
-    for (const { t, at, f, m, phone, untyped } of history.prompts) {
+    for (const { t, at, f, vibe, m, phone, untyped } of history.prompts) {
       if (!isNew("prompt", thread(t), at)) continue;
       prompts.push({
         threadId: thread(t),
         sentAt: at,
-        family: f,
+        family: vibe ? "vibe" : f,
         model: model(m),
         fromPhone: phone === 1,
         typed: untyped !== 1,

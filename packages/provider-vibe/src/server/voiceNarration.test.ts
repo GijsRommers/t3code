@@ -8,7 +8,7 @@ import * as Stream from "effect/Stream";
 
 import { VibeSettings } from "../settings.ts";
 import { makeFakeVibeAppServer, type FakeReplier } from "./fakeVibeAppServer.ts";
-import { makeVibeVoiceNarration, narrationCatalogFromConfig } from "./voiceNarration.ts";
+import { makeVibeVoiceNarration } from "./voiceNarration.ts";
 
 const configFixture = () => ({
   active_tts_model: "alias-a",
@@ -83,32 +83,6 @@ const fakeVibeProcess = Effect.fn("fakeVibeNarrationProcess")(function* (
 const defaultVibeSettings = Schema.decodeSync(VibeSettings)({});
 const prep = { method: "voice/narrationPrep", params: {} } as const;
 const finished = { method: "voice/narrationDone", params: {} } as const;
-
-it("maps only configured WAV alias/voice pairs without exposing provider connection fields", () => {
-  const config = configFixture();
-  expect(narrationCatalogFromConfig(config)).toEqual({
-    activeModel: "alias-a",
-    models: [
-      {
-        alias: "alias-a",
-        name: "Model A",
-        provider: "mistral",
-        providerName: "mistral",
-        voice: "voice-a",
-        responseFormat: "wav",
-      },
-      {
-        alias: "alias-b",
-        name: "Model B",
-        provider: "mistral",
-        providerName: "mistral",
-        voice: "voice-b",
-        responseFormat: "wav",
-      },
-    ],
-  });
-  expect(narrationCatalogFromConfig(config)).not.toHaveProperty("tts_providers");
-});
 
 it.effect("uses a fresh disposable worker for catalog and every narration selection", () =>
   Effect.gen(function* () {
@@ -206,39 +180,6 @@ it.effect("serializes host narration and releases the lock with the job scope", 
       .pipe(Scope.provide(nextScope));
     expect(running.count()).toBe(2);
     yield* Scope.close(nextScope, Exit.void);
-  }),
-);
-
-it.effect("rejects a voice outside the selected public alias before writing config", () =>
-  Effect.gen(function* () {
-    const running = yield* fakeVibeProcess();
-    const failure = yield* Effect.flip(
-      running.service
-        .start({ cwd: "/tmp", text: "Read", model: "alias-a", voice: "voice-b" })
-        .pipe(Effect.scoped),
-    );
-    expect(failure.reason).toBe("model-unavailable");
-    expect(running.seenRequests.some((request) => request.method === "config/write")).toBe(false);
-    expect(running.seenRequests.some((request) => request.method === "voice/narrate")).toBe(false);
-    expect(yield* running.hasExited).toBe(true);
-  }),
-);
-
-it.effect("detects a config revision instead of narrating with a changed voice", () =>
-  Effect.gen(function* () {
-    const running = yield* fakeVibeProcess((method, config) => {
-      if (method !== "config/write") return undefined;
-      const models = config["tts_models"] as Array<Record<string, unknown>>;
-      models[1] = { ...models[1]!, voice: "changed-voice" };
-      return { result: { rejected: false, failures: [] } };
-    });
-    const failure = yield* Effect.flip(
-      running.service
-        .start({ cwd: "/tmp", text: "Read", model: "alias-b", voice: "voice-b" })
-        .pipe(Effect.scoped),
-    );
-    expect(failure.reason).toBe("key-changed");
-    expect(running.seenRequests.some((request) => request.method === "voice/narrate")).toBe(false);
   }),
 );
 

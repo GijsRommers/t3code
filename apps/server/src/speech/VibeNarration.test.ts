@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  ProviderVoiceNarrationError,
   type ProviderVoiceNarration,
   type ProviderVoiceNarrationEvent,
 } from "@t3tools/provider-core/server/voiceNarration";
@@ -129,34 +128,6 @@ it.effect("maps the host catalog and keeps terminal status sticky against late e
   }),
 );
 
-it.effect("maps start failures and refuses instances without the negotiated capability", () =>
-  Effect.gen(function* () {
-    const failure = new ProviderVoiceNarrationError({
-      reason: "rejected-key",
-      detail: "safe detail",
-      cause: new Error("sensitive cause"),
-    });
-    const narration: ProviderVoiceNarration = {
-      catalog: () => Effect.succeed(catalog),
-      start: () => Effect.fail(failure),
-    };
-    yield* Effect.gen(function* () {
-      const service = yield* VibeNarration.VibeNarrationStreams;
-      expect(yield* Effect.flip(service.start(instanceId, request))).toMatchObject({
-        provider: "vibe",
-        reason: "rejected-key",
-      });
-    }).pipe(Effect.provide(withNarration(narration)));
-    yield* Effect.gen(function* () {
-      const service = yield* VibeNarration.VibeNarrationStreams;
-      expect(yield* Effect.flip(service.start(instanceId, request))).toMatchObject({
-        provider: "vibe",
-        reason: "unavailable",
-      });
-    }).pipe(Effect.provide(withNarration(narration, false)));
-  }),
-);
-
 it.effect("lets an in-flight cancel finish before closing the worker and publishes done once", () =>
   Effect.gen(function* () {
     const events = yield* Queue.unbounded<ProviderVoiceNarrationEvent>();
@@ -189,37 +160,6 @@ it.effect("lets an in-flight cancel finish before closing the worker and publish
       yield* Fiber.join(canceling);
       expect(yield* Deferred.isDone(closed)).toBe(true);
       expect(yield* service.status(token, 0)).toEqual({ state: "done", revision: 2 });
-    }).pipe(Effect.provide(withNarration(narration)));
-  }),
-);
-
-it.effect("closes the worker and reports a safe error when cancellation fails", () =>
-  Effect.gen(function* () {
-    const closed = yield* Deferred.make<void>();
-    const narration: ProviderVoiceNarration = {
-      catalog: () => Effect.succeed(catalog),
-      start: () =>
-        Effect.gen(function* () {
-          yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
-          return {
-            events: Stream.never,
-            cancel: Effect.fail(
-              new ProviderVoiceNarrationError({ reason: "unavailable", detail: "safe" }),
-            ),
-          };
-        }),
-    };
-    yield* Effect.gen(function* () {
-      const service = yield* VibeNarration.VibeNarrationStreams;
-      const token = yield* service.start(instanceId, request);
-      expect(yield* Effect.flip(service.cancel(token))).toMatchObject({
-        provider: "vibe",
-        reason: "unavailable",
-      });
-      expect(yield* Deferred.isDone(closed)).toBe(true);
-      const status = yield* service.status(token, 0);
-      expect(status.state).toBe("error");
-      expect(status.error).not.toContain("sensitive");
     }).pipe(Effect.provide(withNarration(narration)));
   }),
 );

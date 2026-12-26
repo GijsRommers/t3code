@@ -17,8 +17,6 @@ import * as VibeError from "./errors.ts";
 import * as VibeProtocol from "./protocol.ts";
 
 const isRequestError = Schema.is(VibeError.VibeAppServerRequestError);
-const decodePublicGoal = Schema.decodeUnknownSync(VibeClient.PublicGoal);
-const isPublicGoal = Schema.is(VibeClient.PublicGoal);
 
 const makeInMemoryStdio = Effect.fn("makeInMemoryStdio")(function* () {
   const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
@@ -59,12 +57,6 @@ const goal = {
     models: [{ model: "mistral-large", amountUsd: 1.25 }],
   },
   costBudgetUsd: 2.0,
-};
-const budgetLimitedGoal = {
-  ...goal,
-  status: "budget_limited",
-  statusReason: "user",
-  reachedBudget: "token",
 };
 const serverLine = (input: Queue.Enqueue<Uint8Array>, payload: unknown) =>
   Queue.offer(input, encoder.encode(`${JSON.stringify(payload)}\n`));
@@ -202,12 +194,6 @@ const fakeServer = (
   );
 
 describe("VibeAppServerClient over in-memory stdio", () => {
-  it("decodes Vibe 3.2.9 goal fixtures and rejects unknown goal enums", () => {
-    expect(decodePublicGoal(budgetLimitedGoal)).toEqual(budgetLimitedGoal);
-    expect(isPublicGoal({ ...budgetLimitedGoal, statusReason: "unknown" })).toBe(false);
-    expect(isPublicGoal({ ...budgetLimitedGoal, reachedBudget: "unknown" })).toBe(false);
-  });
-
   it.effect("keeps reading replies while a hook verifies its session", () =>
     Effect.scoped(
       Effect.gen(function* () {

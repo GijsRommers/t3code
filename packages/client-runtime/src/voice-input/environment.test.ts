@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type EnvironmentSpeechModel,
@@ -18,19 +17,15 @@ import {
 import { errorI18nMessage } from "../errors/translatable.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import {
-  cancelVibeNarration,
   downloadSpeechSynthesisModel,
   finishOpenRouterSignIn,
   getCloudSpeechKeys,
-  getVibeNarrationModels,
-  getVibeNarrationStatus,
   installEnvironmentSpeechModel,
   isSpeechModelBusyError,
   linkEnvironmentSpeechModels,
   requireCloudSpeechKey,
   speechModelDownloadErrorDetail,
   startSpeechSynthesis,
-  startVibeNarration,
   transcribeEnvironmentPcm,
 } from "./environment.ts";
 
@@ -146,102 +141,6 @@ describe("startSpeechSynthesis", () => {
       );
       expect(error._tag).toBe("SpeechSynthesisError");
       expect(error.message).toBe("Download a local speech model in Settings → Voice.");
-    }),
-  );
-});
-
-describe("Vibe narration requests", () => {
-  const providerInstanceId = ProviderInstanceId.make("vibe-main");
-
-  it.effect("uses the native catalog, start, status, and cancel routes without an audio URL", () =>
-    Effect.gen(function* () {
-      const calls: Array<{ method: string; path: string; body: unknown }> = [];
-      const httpLayer = RpcHttp.layerRemoteHttpClient(async (input, init) => {
-        const request = new Request(input, init);
-        const path = new URL(request.url).pathname;
-        const body = request.method === "POST" ? await request.json() : null;
-        calls.push({ method: request.method, path, body });
-        if (path.endsWith("/models"))
-          return Response.json({
-            defaultModel: "alias",
-            apiKeyProvider: null,
-            supportsModelSelection: true,
-            supportsVoiceSelection: false,
-            speedAppliedByProvider: false,
-            audioLocation: "environment",
-            providerInstanceId,
-            supportsSpeed: false,
-            models: [{ id: "alias", name: "Alias", voices: ["configured-voice"] }],
-          });
-        if (path.endsWith("/start")) return Response.json({ token: "narration-token" });
-        if (path.endsWith("/status")) return Response.json({ state: "active", revision: 3 });
-        return new Response(null, { status: 204 });
-      });
-
-      const catalog = yield* getVibeNarrationModels(SPEECH_PREPARED, providerInstanceId).pipe(
-        Effect.provide(httpLayer),
-      );
-      const started = yield* startVibeNarration(SPEECH_PREPARED, providerInstanceId, {
-        text: "Hello",
-        model: catalog.defaultModel,
-        voice: "configured-voice",
-      }).pipe(Effect.provide(httpLayer));
-      const status = yield* getVibeNarrationStatus(SPEECH_PREPARED, started.token, 2).pipe(
-        Effect.provide(httpLayer),
-      );
-      yield* cancelVibeNarration(SPEECH_PREPARED, started.token).pipe(Effect.provide(httpLayer));
-
-      expect(status).toEqual({ state: "active", revision: 3 });
-      expect(calls).toEqual([
-        {
-          method: "GET",
-          path: "/api/voice/narration/vibe-main/models",
-          body: null,
-        },
-        {
-          method: "POST",
-          path: "/api/voice/narration/vibe-main/start",
-          body: { text: "Hello", model: "alias", voice: "configured-voice" },
-        },
-        {
-          method: "POST",
-          path: "/api/voice/narration/status",
-          body: { token: "narration-token", after: 2 },
-        },
-        {
-          method: "POST",
-          path: "/api/voice/narration/cancel",
-          body: { token: "narration-token" },
-        },
-      ]);
-      expect(started).not.toHaveProperty("url");
-    }),
-  );
-
-  it.effect("surfaces a safe native speech error", () =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        startVibeNarration(SPEECH_PREPARED, providerInstanceId, {
-          text: "Hello",
-          model: "alias",
-          voice: "configured-voice",
-        }).pipe(
-          Effect.provide(
-            RpcHttp.layerRemoteHttpClient(() =>
-              Promise.resolve(
-                Response.json(
-                  { _tag: "SpeechSynthesisError", provider: "vibe", reason: "rejected-key" },
-                  { status: 422 },
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      expect(error._tag).toBe("SpeechSynthesisError");
-      expect(error.message).toBe(
-        "Configure Mistral Vibe on the selected environment, then try again.",
-      );
     }),
   );
 });

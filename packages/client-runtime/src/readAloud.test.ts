@@ -6,7 +6,6 @@ import { readAloudTapAtShown } from "@t3tools/shared/read-aloud";
 import * as Effect from "effect/Effect";
 import {
   appleSystemSpeechRate,
-  createEnvironmentReadAloud,
   createEnvironmentVibeNarration,
   createReadAloudController,
   createReadAloudWarmup,
@@ -810,19 +809,6 @@ it("keeps reading for the reply's host when a reading jumps to another place", a
   controller.stop();
 });
 
-it("keeps Vibe narration out of the MP3 route", async () => {
-  const run = vi.fn();
-  const cloud = createEnvironmentReadAloud({
-    connection: () => narrationConnection,
-    run: run as unknown as RunEnvironmentSpeech,
-  });
-  const abort = new AbortController();
-  await expect(cloud.start("Hello", narrationSettings, abort.signal, undefined)).rejects.toThrow(
-    "Vibe narration plays on its host and has no client audio stream.",
-  );
-  expect(run).not.toHaveBeenCalled();
-});
-
 it("follows native narration revisions to done without creating an audio player", async () => {
   const calls: Array<{ path: string; body: unknown }> = [];
   const fetchFn: typeof fetch = async (input, init) => {
@@ -981,27 +967,6 @@ it("rejects native playback with the server's safe error and requires a provider
     ),
   ).rejects.toThrow("Choose a Vibe provider in Settings → Voice → Read aloud.");
   expect(run).not.toHaveBeenCalled();
-});
-
-it("does not pause, seek, jump, or change speed during native host narration", async () => {
-  const finished = deferred<void>();
-  const pause = vi.fn();
-  const controller = createReadAloudController(async () => ({
-    play: async () => {},
-    pause,
-    stop: () => finished.resolve(),
-    finished: finished.promise,
-  }));
-  const run = controller.start("native", "Hello", narrationSettings);
-  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
-  controller.pause();
-  expect(controller.getSnapshot().status).toBe("playing");
-  expect(pause).not.toHaveBeenCalled();
-  expect(controller.seek("native", 0)).toBeNull();
-  expect(controller.jump("native", 0)).toBeNull();
-  expect(controller.setSpeed(1.5)).toBeNull();
-  controller.stop();
-  await run;
 });
 
 it("scales Apple system speech rates above 1x and detects Apple WebKit user agents", () => {

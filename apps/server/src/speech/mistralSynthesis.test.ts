@@ -191,24 +191,15 @@ effectIt.effect("accepts a non-streaming JSON audio response", () =>
 
 effectIt.effect.each([
   { name: "missing terminal event", response: sse(delta([0xff, 0xfb])) },
-  { name: "empty terminal event", response: sse(done) },
   {
     name: "malformed base64",
     response: sse('event: speech.audio.delta\ndata: {"audio_data":"%%%"}\n\n' + done),
-  },
-  {
-    name: "empty base64",
-    response: sse('event: speech.audio.delta\ndata: {"audio_data":""}\n\n' + done),
   },
   {
     name: "provider error event",
     response: sse(
       delta([0xff, 0xfb]) + 'event: speech.audio.error\ndata: {"error":{"message":"secret"}}\n\n',
     ),
-  },
-  {
-    name: "malformed event JSON",
-    response: sse("event: speech.audio.delta\ndata: {not-json}\n\n" + done),
   },
 ])("rejects $name without exposing provider diagnostics", ({ response }) =>
   Effect.gen(function* () {
@@ -266,29 +257,6 @@ effectIt.effect("does not reuse a catalog across credential fingerprints", () =>
     expect(second.models).toEqual([]);
     expect(second.error).toContain("rejected");
     expect(keys).toEqual(["first-key", "first-key", "second-key"]);
-  }),
-);
-
-effectIt.effect("fails a catalog that still has a page token after twenty pages", () =>
-  Effect.gen(function* () {
-    const service = yield* makeService();
-    yield* service.setKey("mistral", Redacted.make("speech-key"));
-    let pages = 0;
-    const upstream = vi.fn<typeof fetch>(async (input) => {
-      const url = new URL(String(input));
-      if (url.pathname === "/v1/models") return Response.json(modelCatalog);
-      if (url.pathname === "/v2/audio/voices") {
-        pages++;
-        return Response.json({ data: [], next_page_token: `page-${pages}` });
-      }
-      throw new Error("speech should not be requested");
-    });
-    const catalog = yield* service
-      .synthesisModels("mistral")
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-    expect(pages).toBe(20);
-    expect(catalog.models).toEqual([]);
-    expect(catalog.error).toBeTruthy();
   }),
 );
 

@@ -718,6 +718,21 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         yield* patchThread({ goal: projected });
     });
 
+    /** Reads the goal again in the background; a newer read or an owner that moved on drops it. */
+    const refreshGoal = (owner: GoalChain, isCurrent: () => boolean) => {
+      const version = ++goalReadVersion;
+      return owner.client.goalGet({ sessionId: owner.sessionId }).pipe(
+        Effect.timeout("3 seconds"),
+        Effect.flatMap((result) =>
+          version === goalReadVersion && isCurrent()
+            ? projectGoal(result.goal ?? null)
+            : Effect.void,
+        ),
+        Effect.ignore,
+        Effect.forkIn(connection.scope),
+      );
+    };
+
     let workspaceCwd: string | undefined;
     let lastCommands: ReturnType<typeof vibeSlashCommandsFromSkills> | undefined;
     const sessionIdOf = () => state.thread?.nativeThreadRef?.nativeId ?? undefined;
@@ -1209,19 +1224,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           return;
         }
         chain = undefined;
-        const version = ++goalReadVersion;
-        yield* owner.client.goalGet({ sessionId: owner.sessionId }).pipe(
-          Effect.timeout("3 seconds"),
-          Effect.flatMap((result) =>
-            version === goalReadVersion &&
-            connection.client === owner.client &&
-            !chain &&
-            sessionIdOf() === owner.sessionId
-              ? projectGoal(result.goal ?? null)
-              : Effect.void,
-          ),
-          Effect.ignore,
-          Effect.forkIn(connection.scope),
+        yield* refreshGoal(
+          owner,
+          () => connection.client === owner.client && !chain && sessionIdOf() === owner.sessionId,
         );
       }
       if (!state.activeTurn) yield* updateThread("idle", undefined);
@@ -1358,17 +1363,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             return path === "/goal" || (typeof path === "string" && path.startsWith("/goal/"));
           })
         ) {
-          const version = ++goalReadVersion;
-          yield* owner.client.goalGet({ sessionId: owner.sessionId }).pipe(
-            Effect.timeout("3 seconds"),
-            Effect.flatMap((result) =>
-              version === goalReadVersion && chain === owner && !owner.waiting && !owner.stopping
-                ? projectGoal(result.goal ?? null)
-                : Effect.void,
-            ),
-            Effect.ignore,
-            Effect.forkIn(connection.scope),
-          );
+          yield* refreshGoal(owner, () => chain === owner && !owner.waiting && !owner.stopping);
         }
         return;
       }

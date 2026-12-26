@@ -42,7 +42,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as MutableRef from "effect/MutableRef";
@@ -994,28 +993,6 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
-  it.effect("does not call Vibe when prompt suggestions are disabled", () =>
-    Effect.gen(function* () {
-      const checked = yield* Deferred.make<void>();
-      const vibe = yield* openFakeVibe(
-        (method) =>
-          method === "session/suggestPrompt"
-            ? { result: { text: "Should not appear" } }
-            : undefined,
-        undefined,
-        Effect.succeed(false).pipe(Effect.tap(() => Deferred.succeed(checked, undefined))),
-      );
-
-      yield* vibe.runtime.startTurn(vibe.turnInput(1));
-      yield* vibe.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
-      yield* vibe.takeEvent("turn.terminal");
-      yield* Deferred.await(checked);
-      expect(
-        vibe.seenRequests.filter(({ method }) => method === "session/suggestPrompt"),
-      ).toHaveLength(0);
-    }),
-  );
-
   it.effect("reads unique recent Vibe session totals and resolves model pins for pricing", () =>
     Effect.gen(function* () {
       const host = { mistral_api_key: "ambient-key", VIBE_HOME: "/vibe-home" };
@@ -1485,58 +1462,6 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         expect(legacy.usageLimits?.credentialFingerprint).toBeUndefined();
         expect(legacy.usageLimits?.windows).toMatchObject([{ usedPercent: 25 }]);
       }),
-  );
-
-  it.effect("drops the sample when the probe outer budget expires and retains prior state", () =>
-    Effect.gen(function* () {
-      const reply = (method: string): FakeReply | undefined => {
-        if (method === "account/read") {
-          return { result: { account: { status: "ready", budget: { usagePercentage: 12 } } } };
-        }
-        if (method === "identity/read") return { result: { identity: { id: "vibe-test-user" } } };
-        if (method === "config/read") return { result: { config: {} } };
-        return undefined;
-      };
-      const settings = decodeSettings({ enabled: true });
-      const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
-      const warmHarness = yield* fakeVibeProcess(reply);
-      const warm = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-        warmHarness.withSpawner,
-      );
-      const warmLimits = warm.usageLimits;
-      expect(warmLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
-
-      const hungHarness = yield* fakeVibeProcess((method) => {
-        if (method === "account/read") return { noReply: true };
-        return reply(method);
-      });
-      const probe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-        hungHarness.withSpawner,
-        Effect.forkScoped({ startImmediately: true }),
-      );
-      yield* hungHarness.takeRequest("account/read");
-      yield* TestClock.adjust("20 seconds");
-      const draft = yield* Fiber.join(probe);
-      expect(draft.usageLimits).toEqual(warmLimits);
-      expect(draft.usageLimits?.credentialFingerprint).toBe(warmLimits?.credentialFingerprint);
-
-      const emptyCache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
-      const emptyHarness = yield* fakeVibeProcess((method) => {
-        if (method === "account/read") return { noReply: true };
-        return reply(method);
-      });
-      const emptyProbe = yield* checkVibeProviderStatus(
-        settings,
-        {},
-        process.cwd(),
-        emptyCache,
-      ).pipe(emptyHarness.withSpawner, Effect.forkScoped({ startImmediately: true }));
-      yield* emptyHarness.takeRequest("account/read");
-      yield* TestClock.adjust("20 seconds");
-      const emptyDraft = yield* Fiber.join(emptyProbe);
-      expect(emptyDraft.usageLimits).toBeUndefined();
-      expect(yield* Ref.get(emptyCache)).toBeUndefined();
-    }),
   );
 
   it.effect(

@@ -54,7 +54,7 @@ const responseError = (detail: string | null | undefined) =>
   );
 
 /** Maps only the public, credential-redacted effective config into the native catalog. */
-export function narrationCatalogFromConfig(
+function narrationCatalogFromConfig(
   config: VibeAppServer.ConfigEffective,
 ): ProviderVoiceNarrationCatalog {
   const providers = config.tts_providers ?? [];

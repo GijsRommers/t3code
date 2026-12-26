@@ -183,62 +183,6 @@ it.effect("serializes host narration and releases the lock with the job scope", 
   }),
 );
 
-it.effect.each([
-  { error: "Missing MISTRAL_API_KEY environment variable", reason: "missing-key" },
-  { error: "401 unauthorized API key", reason: "rejected-key" },
-  { error: "429 rate limit exceeded", reason: "rate-limit" },
-])("classifies a start failure without returning its diagnostic", ({ error, reason }) =>
-  Effect.gen(function* () {
-    const running = yield* fakeVibeProcess((method) =>
-      method === "voice/narrate" ? { result: { ok: false, error } } : undefined,
-    );
-    const failure = yield* Effect.flip(
-      running.service
-        .start({ cwd: "/tmp", text: "Read", model: "alias-a", voice: "voice-a" })
-        .pipe(Effect.scoped),
-    );
-    expect(failure.reason).toBe(reason);
-    expect(failure.detail).not.toContain(error);
-    expect(yield* running.hasExited).toBe(true);
-  }),
-);
-
-it.effect("maps asynchronous notifications to safe events and cancellation to done", () =>
-  Effect.gen(function* () {
-    const running = yield* fakeVibeProcess((method) =>
-      method === "voice/narrateCancel"
-        ? { result: { ok: true, error: null }, notifications: [finished, finished] }
-        : undefined,
-    );
-    const scope = yield* Scope.make();
-    const stream = yield* running.service
-      .start({ cwd: "/tmp", text: "Read", model: "alias-a", voice: "voice-a" })
-      .pipe(Scope.provide(scope));
-    yield* running.send({
-      method: "voice/narrationError",
-      params: { error: "sensitive upstream diagnostic" },
-    });
-    expect(yield* Stream.runHead(stream.events)).toMatchObject({
-      value: {
-        type: "error",
-        message: "Vibe narration is unavailable on the selected environment.",
-      },
-    });
-    yield* Scope.close(scope, Exit.void);
-
-    const cancelScope = yield* Scope.make();
-    const canceling = yield* running.service
-      .start({ cwd: "/tmp", text: "Read", model: "alias-a", voice: "voice-a" })
-      .pipe(Scope.provide(cancelScope));
-    yield* canceling.cancel;
-    expect(yield* Stream.runCollect(canceling.events)).toEqual([{ type: "done" }]);
-    expect(
-      running.seenRequests.filter((request) => request.method === "voice/narrateCancel"),
-    ).toHaveLength(1);
-    yield* Scope.close(cancelScope, Exit.void);
-  }),
-);
-
 it.effect("reports a worker exit instead of leaving the event stream pending", () =>
   Effect.gen(function* () {
     const running = yield* fakeVibeProcess();

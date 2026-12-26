@@ -176,7 +176,7 @@ export const resolveVibeInstanceEnvironment: typeof mergeProviderInstanceEnviron
     ),
   ).pipe(Effect.flatMap((merged) => withVendorCliInstallPath(merged)));
 
-export function buildVibeEnvironment(
+function buildVibeEnvironment(
   settings: VibeAppServerSettings | null | undefined,
   environment?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv | undefined {

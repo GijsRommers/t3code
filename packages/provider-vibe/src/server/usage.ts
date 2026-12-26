@@ -21,7 +21,7 @@ const SCAN_DEADLINE_MS = 19_000;
 const vibeRateModel = (model: string) =>
   model === "mistral-large-4-0-3" ? "mistral/mistral-large-4-0" : model;
 
-export const readVibeUsage = Effect.fn("VibeUsage.read")(function* (
+const readVibeUsage = Effect.fn("VibeUsage.read")(function* (
   client: VibeAppServerClient,
   sinceMs: number,
   deadlineMs?: number,

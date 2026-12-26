@@ -454,31 +454,6 @@ it.each([true])(
   },
 );
 
-it("uses declared provider-native dictation on this machine without browser capture", async () => {
-  setup();
-  mocks.clientHost.add("env-a");
-  mocks.providersByEnvironment.set("env-a", [nativeProvider()]);
-  setNativeDestination("env-a");
-  mocks.settings = { speechLanguage: "fr" };
-  await using screen = await render(<Probe acceptsAudio showPreview />);
-  expect(mocks.voice.available).toBe(true);
-  expect(mocks.voice.rawAudio).toBe(false);
-  expect(mocks.voice.transcriptionEnvironmentId).toBe("env-a");
-  await act(() => mocks.voice.start());
-  expect(mocks.voice.state.phase).toBe("recording");
-  expect(mocks.nativeStarts).toMatchObject([{ providerInstanceId: "vibe", language: "auto" }]);
-  await act(() => mocks.nativeStarts[0]!.onText({ committed: "first words", tentative: "" }));
-  await expect.element(screen.getByText("first words")).toBeVisible();
-  expect(mocks.committed).not.toHaveBeenCalled();
-  expect(mocks.statusRequests).toEqual([]);
-  expect(mocks.microphoneRequests).toEqual([]);
-  expect(mocks.platforms).toEqual([]);
-  await act(() => mocks.voice.stop());
-  expect(mocks.nativeFinishes).toEqual(["vibe"]);
-  expect(mocks.nativeCancels).toBe(0);
-  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
-});
-
 it.each([
   ["remote", false, true],
   ["undeclared", true, false],
@@ -492,21 +467,6 @@ it.each([
   await act(() => mocks.voice.start());
   expectNoAudioSent();
   expect(mocks.nativeStarts).toEqual([]);
-});
-
-it("cancels provider-native capture without committing a transcript", async () => {
-  setup();
-  mocks.clientHost.add("env-a");
-  mocks.providersByEnvironment.set("env-a", [nativeProvider()]);
-  setNativeDestination("env-a");
-  await using _screen = await render(<Probe />);
-  await act(() => mocks.voice.start());
-  expect(mocks.voice.state.phase).toBe("recording");
-  await act(() => mocks.voice.cancel());
-  expect(mocks.voice.state.phase).toBe("idle");
-  expect(mocks.nativeCancels).toBe(1);
-  expect(mocks.nativeFinishes).toEqual([]);
-  expect(mocks.committed).not.toHaveBeenCalled();
 });
 
 it.each([

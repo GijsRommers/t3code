@@ -114,7 +114,7 @@ function buildVibeCapabilities(model: {
   });
 }
 
-export function vibeModelsFromConfig(
+function vibeModelsFromConfig(
   config: ConfigView,
   fallback: ReadonlyArray<ServerProviderModel> = FALLBACK_MODELS,
 ): ReadonlyArray<ServerProviderModel> {

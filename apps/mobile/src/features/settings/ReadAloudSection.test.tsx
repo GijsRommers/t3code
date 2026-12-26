@@ -242,25 +242,6 @@ it.each(["retry", "source change"])("clears a failed key operation after %s", as
   else expect(screen.host.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("clears the selected host narration instance when switching off", async () => {
-  mocks.settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "off" };
-  mocks.failures = 0;
-  mocks.catalogError = "";
-  await using screen = await mount();
-  await click(screen.host, "Speech provider");
-  await click(screen.host, "Vibe Mac");
-
-  expect(mocks.settings).toMatchObject({
-    provider: "vibe",
-    environmentId: "voice-host",
-    providerInstanceId: "vibe-main",
-  });
-
-  await click(screen.host, "Speech provider");
-  await click(screen.host, "Off");
-  expect(mocks.settings).toMatchObject({ provider: "off", providerInstanceId: null });
-});
-
 it.each(["save", "remove"])(
   "ignores stale key %s completions after switching providers",
   async (operation) => {

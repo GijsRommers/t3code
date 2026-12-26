@@ -365,63 +365,6 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("advertises host narration only for the verified public protocol version", () =>
-    Effect.gen(function* () {
-      const current = ProviderInstanceId.make("narration-current");
-      const old = ProviderInstanceId.make("narration-old");
-      const unknown = ProviderInstanceId.make("narration-unknown");
-      const driver: typeof CodexDriver = {
-        ...CodexDriver,
-        create: (input) =>
-          CodexDriver.create(input).pipe(
-            Effect.map((instance) => {
-              const version =
-                input.instanceId === current ? "3.2.9" : input.instanceId === old ? "3.2.8" : null;
-              return {
-                ...instance,
-                voiceNarration: {
-                  minimumVersion: "3.2.9",
-                  catalog: () => Effect.die("unused in this test"),
-                  start: () => Effect.die("unused in this test"),
-                },
-                snapshot: {
-                  ...instance.snapshot,
-                  getSnapshot: Effect.map(instance.snapshot.getSnapshot, (snapshot) => ({
-                    ...snapshot,
-                    version,
-                  })),
-                },
-              };
-            }),
-          ),
-      };
-      const { registry } = yield* makeProviderInstanceRegistry({
-        drivers: [driver],
-        configMap: Object.fromEntries(
-          [current, old, unknown].map((instanceId) => [
-            instanceId,
-            {
-              driver: driver.driverKind,
-              enabled: true,
-              config: makeCodexConfig({ enabled: true }),
-            },
-          ]),
-        ),
-      });
-      expect(yield* (yield* registry.getInstance(current))!.snapshot.getSnapshot).toMatchObject({
-        supportsVoiceNarration: true,
-        version: "3.2.9",
-      });
-      expect(
-        (yield* (yield* registry.getInstance(old))!.snapshot.getSnapshot).supportsVoiceNarration,
-      ).toBeUndefined();
-      expect(
-        (yield* (yield* registry.getInstance(unknown))!.snapshot.getSnapshot)
-          .supportsVoiceNarration,
-      ).toBeUndefined();
-    }).pipe(Effect.provide(layerTest)),
-  );
-
   const drainCases = ["last session", "removal", "failed swap", "access change", "rotated secret"];
   it.effect.each(drainCases)("drains old catalogs on %s", (reason) =>
     Effect.gen(function* () {

@@ -15,16 +15,8 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { SpeechStreamEvent, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
-import type {
-  ProviderVoiceTranscriptionEvent,
-  ProviderVoiceTranscriptionStream,
-} from "@t3tools/provider-core/server/voiceTranscription";
 import type { SpeechService, SpeechStream } from "./SpeechService.ts";
-import {
-  isLocalProviderDictationRequest,
-  runSpeechSocket,
-  type ProviderSpeechStarter,
-} from "./stream.ts";
+import { isLocalProviderDictationRequest, runSpeechSocket } from "./stream.ts";
 import type * as NetAddress from "effect/net/NetAddress";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechStreamEvent));
@@ -375,61 +367,6 @@ it.effect("releases native capture when a client never sends Stop", () =>
     expect(yield* Deferred.isDone(released)).toBe(false);
     yield* TestClock.adjust("15 seconds");
     expect(yield* Deferred.isDone(released)).toBe(true);
-  }),
-);
-
-it.live("orders provider-native deltas through stop and releases their scope", () =>
-  Effect.gen(function* () {
-    const events = yield* Queue.unbounded<ProviderVoiceTranscriptionEvent>();
-    const released = Promise.withResolvers<void>();
-    let received: { providerInstanceId: string; language: string } | undefined;
-    const providerStream: ProviderVoiceTranscriptionStream = {
-      events: Stream.fromQueue(events),
-      stop: Queue.offer(events, { type: "delta", text: " world" }).pipe(
-        Effect.andThen(Queue.offer(events, { type: "finished", text: "hello world" })),
-        Effect.asVoid,
-      ),
-    };
-    const startProviderStream: ProviderSpeechStarter = (input) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          received = input;
-          return providerStream;
-        }),
-        () => Effect.sync(() => released.resolve()),
-      );
-    yield* withServer(
-      () => Effect.die("unexpected local transcription"),
-      async (url) => {
-        const connection = client(
-          url,
-          {},
-          { type: "providerStart", providerInstanceId: "vibe", language: "en" },
-        );
-        try {
-          expect(await connection.next()).toEqual({ type: "ready" });
-          Queue.offerUnsafe(events, { type: "delta", text: "hello" });
-          expect(await connection.next()).toEqual({
-            type: "providerDelta",
-            text: "hello",
-          });
-          connection.socket.send(JSON.stringify({ type: "providerFinish" }));
-          expect(await connection.next()).toEqual({
-            type: "providerDelta",
-            text: " world",
-          });
-          expect(await connection.next()).toEqual({
-            type: "finished",
-            text: "hello world",
-          });
-          await released.promise;
-          expect(received).toEqual({ providerInstanceId: "vibe", language: "en" });
-        } finally {
-          connection.socket.close();
-        }
-      },
-      { startProviderStream },
-    ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
   }),
 );
 

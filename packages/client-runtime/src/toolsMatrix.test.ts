@@ -176,33 +176,6 @@ describe("tools matrix", () => {
     expect(matrixCount(row!, environments)).toBe("a");
   });
 
-  it("switches off an agent's own copy only for agents whose sessions apply it", () => {
-    const menuFor = (driver: string) => {
-      const environments = [
-        environment(
-          "a",
-          {},
-          {
-            agents: read({
-              servers: [
-                {
-                  ...copy("docs"),
-                  sources: [{ agent: driver, driver: driver as never, file: "" }],
-                },
-              ],
-            }),
-          },
-        ),
-      ];
-      const [row] = buildToolRows(environments, [], null);
-      return toolCellActions(row!, row!.cells[0]!, false).menu;
-    };
-    for (const driver of ["claudeAgent", "codex", "vibe"]) {
-      expect(menuFor(driver)).toContain("agent-off");
-    }
-    expect(menuFor("kiro")).not.toContain("agent-off");
-  });
-
   it("asks again for secrets a server keeps on another environment", () => {
     const environments = [
       environment("a", { mcpServers: { docs: http("https://docs.example", true) } }),

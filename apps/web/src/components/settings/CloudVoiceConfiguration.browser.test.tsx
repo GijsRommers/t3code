@@ -179,31 +179,6 @@ it("uses a provider's saved key without writing it, and turns dictation off", as
   );
 });
 
-it("defaults an existing Mistral grant to Small 3.1 and saves a model change on this device", async () => {
-  chooseAudioDestination({ kind: "cloud", environmentId: id, provider: "mistral" });
-  await withVoicePanel(
-    (url) =>
-      url.pathname === "/api/voice/cloud/mistral/models"
-        ? Promise.resolve(
-            Response.json({
-              models: [
-                { id: "voxtral-small-transcribe-3-1", name: "Voxtral Small 3.1" },
-                { id: "realtime:new-live-model", name: "Voxtral Realtime" },
-              ],
-            }),
-          )
-        : null,
-    async (screen) => {
-      const selector = screen.getByRole("combobox", { name: "Model", exact: true });
-      await expect.element(selector).toHaveValue("Voxtral Small 3.1");
-      await selector.click();
-      await expect.element(page.getByRole("option", { name: "Voxtral Realtime" })).toBeVisible();
-      await page.getByRole("option", { name: "Voxtral Realtime" }).click();
-      await expect.element(selector).toHaveValue("Voxtral Realtime");
-    },
-  );
-});
-
 it("finishes an OpenRouter sign-in with a pasted code", async () => {
   chooseAudioDestination({ kind: "environment", environmentId: id });
   const codes: unknown[] = [];

@@ -60,12 +60,10 @@ import {
   applyVibeHistoryPatch,
   VIBE_PROVIDER,
   VibeModeUnavailableError,
-  isVibeFileTool,
   readVibeImageAttachments,
   confirmVibeReadOnly,
   vibePermissionProblem,
   VIBE_PLAN_TOOLS,
-  serveVibeFileTool,
   spawnVibeAppServer,
   resolveVibeModelId,
   vibeAgentForRuntimeMode,
@@ -205,7 +203,6 @@ interface VibeConnection {
   closing: boolean;
   attachedSessionId: string | undefined;
   unreconciledSessionId: string | undefined;
-  fileToolCwd: string | undefined;
   /** The user's tools this process started with; undefined once the next turn has to reopen it. */
   toolsFingerprint: string | undefined;
 }
@@ -284,7 +281,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
 
@@ -325,7 +321,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           ...(interactive
             ? { todoPlan: true, clientHooks: ["hooks/invoke"], clientHookDefinitions: goalHooks }
             : {}),
-          clientTools: ["filesystem/read", "filesystem/write"],
         },
       }).pipe(
         Effect.timeout("30 seconds"),
@@ -1501,14 +1496,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       client: VibeClient,
       method: string,
       params: unknown,
-      fileToolCwd: string | undefined,
     ) {
-      if (isVibeFileTool(method)) {
-        return yield* serveVibeFileTool(method, params, fileToolCwd).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        );
-      }
       if (method !== "callback/call") {
         return yield* new VibeAppServerError.VibeAppServerRequestError({
           method,
@@ -1707,7 +1695,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         closing: false,
         attachedSessionId: undefined,
         unreconciledSessionId: undefined,
-        fileToolCwd: undefined,
         toolsFingerprint,
       };
       openConnections.add(connection);
@@ -1735,15 +1722,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               Effect.orElseSucceed(() => ({ decision: "deny" })),
             );
           if (acceptsEvents()) {
-            return onServerRequest(
-              client,
-              method,
-              params,
-              state.adoptingThread === undefined &&
-                !(connection.planning && method === "clientTool/writeTextFile")
-                ? connection.fileToolCwd
-                : undefined,
-            );
+            return onServerRequest(client, method, params);
           }
           if (method === "callback/call")
             return Effect.succeed<unknown>(refuseVibeCallback(params));
@@ -2239,12 +2218,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const reportedCwd = started.state.session.cwd;
       const nativeCheckout =
         reportedCwd == null ? checkout : yield* Effect.option(fileSystem.realPath(reportedCwd));
-      const fileToolCwd =
+      const inThreadCheckout =
         Option.isSome(checkout) &&
         Option.isSome(nativeCheckout) &&
-        checkout.value === nativeCheckout.value
-          ? checkout.value
-          : undefined;
+        checkout.value === nativeCheckout.value;
       const updatedAt = yield* DateTime.now;
       const reconciled = yield* reconcileAdoptionHistory(
         nativeThreadId,
@@ -2339,7 +2316,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         history.remember(entryId, entry, watermark);
       }
       if (!sameNativeSession || workspaceCwd !== threadCwd) lastCommands = undefined;
-      workspaceCwd = fileToolCwd === undefined ? undefined : threadCwd;
+      workspaceCwd = inThreadCheckout ? threadCwd : undefined;
       state.thread = thread;
       yield* emit({
         type: "provider_thread.updated",
@@ -2390,7 +2367,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }
       }
       attached.attachedSessionId = nativeThreadId;
-      attached.fileToolCwd = fileToolCwd;
       attached.unreconciledSessionId = undefined;
       state.adoptingThread = undefined;
       yield* mcpSignIn.onAttached;

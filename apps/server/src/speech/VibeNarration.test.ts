@@ -102,7 +102,6 @@ it.effect("maps the host catalog and keeps terminal status sticky against late e
         supportsModelSelection: true,
         supportsVoiceSelection: false,
         supportsSpeed: false,
-        supportsLanguage: false,
         models: [
           {
             id: "alias-a",

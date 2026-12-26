@@ -856,7 +856,6 @@ export const layer = Layer.effect(
           speedAppliedByProvider: false,
           audioLocation: "client",
           supportsSpeed: true,
-          supportsLanguage: true,
         },
         models: loadSynthesisModels("mistral"),
         request: Effect.fn("CloudSpeech.mistralSpeechRequest")(function* (

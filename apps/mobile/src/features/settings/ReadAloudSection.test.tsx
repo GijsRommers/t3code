@@ -174,7 +174,6 @@ vi.mock("../voice-input/voiceDestination", () => ({
         supportsModelSelection: true,
         audioLocation: "environment",
         supportsSpeed: false,
-        supportsLanguage: false,
         models: [{ id: "alias", name: "Configured alias", voices: ["voice"] }],
       };
     if (operation === "keys") return { openai: false, xai: true, elevenlabs: true };

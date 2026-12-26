@@ -134,7 +134,6 @@ effectIt.effect("builds a dynamic catalog and sends documented streamed MP3 JSON
       supportsModelSelection: true,
       supportsVoiceSelection: true,
       supportsSpeed: true,
-      supportsLanguage: true,
       speedAppliedByProvider: false,
       audioLocation: "client",
     });
@@ -152,8 +151,8 @@ effectIt.effect("builds a dynamic catalog and sends documented streamed MP3 JSON
     );
     expect(voiceCalls).toHaveLength(2);
     expect(new URL(String(voiceCalls[1]![0])).searchParams.get("page_token")).toBe("second");
-    for (const [, init] of voiceCalls) {
-      const url = new URL(String(voiceCalls[0]![0]));
+    for (const [input, init] of voiceCalls) {
+      const url = new URL(String(input));
       expect(url.searchParams.get("page_size")).toBe("100");
       expect(url.searchParams.get("type")).toBe("all");
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer speech-key");

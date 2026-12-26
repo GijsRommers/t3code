@@ -58,7 +58,6 @@ const narrationCatalog = {
   audioLocation: "environment",
   providerInstanceId: narrationProviderId,
   supportsSpeed: false,
-  supportsLanguage: false,
   models: [{ id: "alias", name: "Alias", voices: ["configured-voice"] }],
 };
 const narrationRun =

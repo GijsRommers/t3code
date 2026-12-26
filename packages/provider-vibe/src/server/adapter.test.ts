@@ -38,10 +38,8 @@ import type {
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
-import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
-import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -52,7 +50,6 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -64,6 +61,13 @@ import { VibeSettings } from "../settings.ts";
 import { makeVibeAdapter } from "./adapter.ts";
 import { VibeDriver } from "./driver.ts";
 import { withVibeAppServerClient } from "./appServerSupport.ts";
+import {
+  makeFakeVibeAppServer,
+  nativeTurn,
+  type FakeMessage,
+  type FakeReplier,
+  type FakeReply,
+} from "./fakeVibeAppServer.ts";
 import { readVibeUsage, vibeUsageReader } from "./usage.ts";
 import { makeVibeTextGeneration } from "./textGeneration.ts";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
@@ -83,15 +87,6 @@ const layerTest = Layer.mergeAll(
   TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
 ).pipe(Layer.provideMerge(NodeCrypto.layerSecureRandom));
 
-type FakeMessage = { readonly id?: number; readonly method: string; readonly params: unknown };
-
-type FakeReply = (
-  | { readonly result: unknown }
-  | { readonly error: { readonly code: string; readonly message: string; readonly data?: unknown } }
-  | { readonly noReply: true }
-  | { readonly disconnect: true }
-) & { readonly notifications?: ReadonlyArray<FakeMessage> };
-
 const userMessage = (id: string, turnId: string | undefined, text: string) => ({
   id,
   turnId,
@@ -108,8 +103,6 @@ const assistantMessage = (id: string, turnId: string, text: string, generationSt
   content: [{ type: "text", text }],
   generationStatus,
 });
-
-const nativeTurn = (id: string, status: string) => ({ id, sessionId: "native-session", status });
 
 const sessionReply = (
   state: Record<string, unknown> = {},
@@ -142,139 +135,23 @@ const callbackCall = (id: number, params: Record<string, unknown>) => ({
   params,
 });
 
-const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
-  reply: (method: string, params: Record<string, unknown>) => FakeReply | undefined = () =>
-    undefined,
-) {
-  const responses = yield* Queue.unbounded<Record<string, unknown>>();
-  const requests = yield* Queue.unbounded<{
-    readonly method: string;
-    readonly params: Record<string, unknown>;
-  }>();
-  const seenRequests: Array<{
-    method: string;
-    params: Record<string, unknown>;
-    process: number;
-  }> = [];
-  const environments: Array<ChildProcess.CommandOptions["env"]> = [];
-  /** The latest request of each method, for a reply the test sends itself. */
-  const requestIds = new Map<string, unknown>();
-  const encoder = new TextEncoder();
-  const frame = (message: object) =>
-    encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  let activeStdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  const send = (message: object) => Queue.offer(activeStdout, frame(message));
-  let processCount = 0;
-  let turnCount = 0;
-  const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (reply?: FakeReplier) {
+  const { spawner: vibe, ...fake } = yield* makeFakeVibeAppServer(reply);
+  const real = yield* ChildProcessSpawner.ChildProcessSpawner;
   const spawner = ChildProcessSpawner.make((command) =>
-    Effect.gen(function* () {
-      if (ChildProcess.isStandardCommand(command) && command.command === "git") {
-        return yield* realSpawner.spawn(command);
-      }
-      const process = ++processCount;
-      let agentConfig: { agent?: string; autoApprove?: boolean } = {};
-      if (ChildProcess.isStandardCommand(command)) environments.push(command.options.env);
-      const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-      const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-      activeStdout = stdout;
-      yield* Effect.addFinalizer(() => Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)));
-      const sendToProcess = (message: object) => Queue.offer(stdout, frame(message));
-      const decoder = new TextDecoder();
-      let buffer = "";
-      return ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(900_000_000 + processCount),
-        exitCode: Deferred.await(exited),
-        exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited", code })),
-        isRunning: Effect.succeed(true),
-        kill: () => Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
-        unref: Effect.succeed(Effect.void),
-        stdin: Sink.forEach((chunk: Uint8Array) =>
-          Effect.gen(function* () {
-            buffer += decoder.decode(chunk, { stream: true });
-            while (buffer.includes("\n")) {
-              const end = buffer.indexOf("\n");
-              const message = JSON.parse(buffer.slice(0, end)) as Record<string, unknown>;
-              buffer = buffer.slice(end + 1);
-              if (!("id" in message)) continue;
-              if (!("method" in message)) {
-                yield* Queue.offer(responses, message);
-                continue;
-              }
-              const method = String(message["method"]);
-              const params = (message["params"] ?? {}) as Record<string, unknown>;
-              seenRequests.push({ method, params, process });
-              requestIds.set(method, message["id"]);
-              if (method === "session/start" || method === "session/resume") {
-                agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
-              }
-              yield* Queue.offer(requests, { method, params });
-              const custom = reply(method, params);
-              if (custom !== undefined) {
-                const { notifications, ...response } = custom;
-                for (const pushed of notifications ?? []) yield* sendToProcess(pushed);
-                if ("disconnect" in response) {
-                  yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1));
-                  yield* Queue.end(stdout);
-                } else if (!("noReply" in response)) {
-                  yield* sendToProcess({ id: message["id"], ...response });
-                }
-                continue;
-              }
-              let result: unknown = {};
-              if (method === "initialize")
-                result = { serverInfo: { name: "vibe-app-server", version: "3.1.0" } };
-              if (method === "runtime/read") {
-                const bypassToolPermissions = agentConfig.autoApprove === true;
-                const name = bypassToolPermissions ? "auto-approve" : agentConfig.agent;
-                result = { runtime: { bypassToolPermissions, activeApprovalPolicy: { name } } };
-              }
-              if (method === "session/start" || method === "session/resume") {
-                const agentConfig = params["agentConfig"] as { cwd?: string } | undefined;
-                result = { state: { session: { id: "native-session", cwd: agentConfig?.cwd } } };
-              }
-              if (method === "session/history/list") result = { items: [] };
-              if (method === "turn/start") {
-                result = { turn: nativeTurn(`turn-${++turnCount}`, "in_progress") };
-              }
-              if (method === "turn/steer") result = { accepted: true };
-              yield* sendToProcess({ id: message["id"], result });
-              if (method === "session/stop") {
-                yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0));
-                yield* Queue.end(stdout);
-              }
-            }
-          }),
-        ),
-        stdout: Stream.fromQueue(stdout),
-        stderr: Stream.empty,
-        all: Stream.empty,
-        getInputFd: () => Sink.drain,
-        getOutputFd: () => Stream.empty,
-      });
-    }),
+    (ChildProcess.isStandardCommand(command) && command.command === "git" ? real : vibe).spawn(
+      command,
+    ),
   );
-  const takeRequest = (method: string) =>
-    Effect.gen(function* () {
-      while (true) {
-        const request = yield* Queue.take(requests);
-        if (request.method === method) return request.params;
-      }
-    });
   return {
+    ...fake,
     withSpawner: Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    send,
-    responses,
-    seenRequests,
-    environments,
-    requestIds,
-    takeRequest,
   };
 });
 
 /** Opens an adapter session against an in-memory vibe-app-server speaking line-delimited JSON-RPC. */
 const openFakeVibe = Effect.fn("openFakeVibe")(function* (
-  reply?: (method: string, params: Record<string, unknown>) => FakeReply | undefined,
+  reply?: FakeReplier,
   existingProviderThread?: OrchestrationV2ProviderThread,
   promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
   refreshLimits: Effect.Effect<ServerProviderUsageLimits | undefined> = Effect.undefined,
@@ -1280,7 +1157,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         }
         expect(status).toMatchObject({
           installed: true,
-          version: "3.1.0",
+          version: "3.2.9",
           status: "warning",
           auth: { status: "unknown" },
           showInteractionModeToggle: true,
@@ -1610,33 +1487,6 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
-  it.effect(
-    "publishes no sample when a probe identity/read outlasts the cap with an empty cache",
-    () =>
-      Effect.gen(function* () {
-        const { withSpawner, takeRequest } = yield* fakeVibeProcess((method) => {
-          if (method === "account/read") {
-            return { result: { account: { status: "ready", budget: { usagePercentage: 99 } } } };
-          }
-          if (method === "identity/read") return { noReply: true };
-          if (method === "config/read") return { result: { config: {} } };
-          return undefined;
-        });
-        const settings = decodeSettings({ enabled: true });
-        const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
-        const probe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-          withSpawner,
-          Effect.forkScoped({ startImmediately: true }),
-        );
-        yield* takeRequest("identity/read");
-        yield* TestClock.adjust("10 seconds");
-        const draft = yield* Fiber.join(probe);
-        expect(draft.usageLimits).toBeUndefined();
-        expect(draft.auth.status).toBe("unknown");
-        expect(yield* Ref.get(cache)).toBeUndefined();
-      }),
-  );
-
   it.effect("drops the sample when the probe outer budget expires and retains prior state", () =>
     Effect.gen(function* () {
       const reply = (method: string): FakeReply | undefined => {
@@ -1695,13 +1545,14 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       Effect.gen(function* () {
         let accountId = "user-a";
         let usage = 10;
-        let identityHangs = false;
+        let identity: "answers" | "hangs" | "unavailable" = "hangs";
         const reply = (method: string): FakeReply | undefined => {
           if (method === "account/read") {
             return { result: { account: { status: "ready", budget: { usagePercentage: usage } } } };
           }
           if (method === "identity/read") {
-            return identityHangs ? { noReply: true } : { result: { identity: { id: accountId } } };
+            if (identity === "hangs") return { noReply: true };
+            return { result: { identity: identity === "answers" ? { id: accountId } : null } };
           }
           if (method === "config/read") return { result: { config: {} } };
           return undefined;
@@ -1709,59 +1560,40 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         const settings = decodeSettings({ enabled: true });
         const cache = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
 
-        const fastHarness = yield* fakeVibeProcess(reply);
-        const draftA = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-          fastHarness.withSpawner,
-        );
+        const { withSpawner, takeRequest } = yield* fakeVibeProcess(reply);
+        const probe = checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(withSpawner);
+        const hungProbe = Effect.gen(function* () {
+          const running = yield* probe.pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* takeRequest("identity/read");
+          yield* TestClock.adjust("10 seconds");
+          return yield* Fiber.join(running);
+        });
+
+        const unknown = yield* hungProbe;
+        expect(unknown.usageLimits).toBeUndefined();
+        expect(unknown.auth.status).toBe("unknown");
+        expect(yield* Ref.get(cache)).toBeUndefined();
+
+        identity = "answers";
+        const draftA = yield* probe;
         const fingerprintA = draftA.usageLimits?.credentialFingerprint;
         expect(fingerprintA).toMatch(/^[a-f0-9]{64}$/);
         expect(draftA.usageLimits?.windows[0]?.usedPercent).toBe(10);
+        yield* takeRequest("identity/read");
 
         accountId = "user-b";
         usage = 20;
-        const draftB = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-          fastHarness.withSpawner,
-        );
-        const fingerprintB = draftB.usageLimits?.credentialFingerprint;
-        expect(fingerprintB).toMatch(/^[a-f0-9]{64}$/);
-        expect(fingerprintB).not.toBe(fingerprintA);
+        identity = "unavailable";
+        expect((yield* probe).usageLimits).toEqual(draftA.usageLimits);
+        yield* takeRequest("identity/read");
+        identity = "hangs";
+        expect((yield* hungProbe).usageLimits).toEqual(draftA.usageLimits);
+
+        identity = "answers";
+        const draftB = yield* probe;
+        expect(draftB.usageLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+        expect(draftB.usageLimits?.credentialFingerprint).not.toBe(fingerprintA);
         expect(draftB.usageLimits?.windows[0]?.usedPercent).toBe(20);
-
-        accountId = "user-a";
-        usage = 30;
-        const draftA2 = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-          fastHarness.withSpawner,
-        );
-        expect(draftA2.usageLimits?.credentialFingerprint).toBe(fingerprintA);
-        expect(draftA2.usageLimits?.windows[0]?.usedPercent).toBe(30);
-        const cachedA = yield* Ref.get(cache);
-
-        const slowHarness = yield* fakeVibeProcess((method) => {
-          if (method === "identity/read") return { noReply: true };
-          return reply(method);
-        });
-        accountId = "user-b";
-        usage = 40;
-        identityHangs = true;
-        const slowProbe = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-          slowHarness.withSpawner,
-          Effect.forkScoped({ startImmediately: true }),
-        );
-        yield* slowHarness.takeRequest("identity/read");
-        yield* TestClock.adjust("10 seconds");
-        const slowDraft = yield* Fiber.join(slowProbe);
-        expect(slowDraft.usageLimits).toEqual(cachedA?.usageLimits);
-        expect(slowDraft.usageLimits?.credentialFingerprint).toBe(fingerprintA);
-        expect(yield* Ref.get(cache)).toEqual(cachedA);
-
-        const recoveryHarness = yield* fakeVibeProcess(reply);
-        identityHangs = false;
-        const recovered = yield* checkVibeProviderStatus(settings, {}, process.cwd(), cache).pipe(
-          recoveryHarness.withSpawner,
-        );
-        expect(recovered.usageLimits?.credentialFingerprint).toBe(fingerprintB);
-        expect(recovered.usageLimits?.credentialFingerprint).not.toBe(fingerprintA);
-        expect(recovered.usageLimits?.windows[0]?.usedPercent).toBe(40);
       }),
   );
 
@@ -3035,59 +2867,6 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       yield* vibe.runtime.resumeThread({ providerThread: vibe.providerThread });
       expect(yield* vibe.runtime.hasPendingBackgroundWork!).toBe(false);
     }),
-  );
-
-  it.effect.skipIf(!symlinksSupported)(
-    "reads the requested lines from the checkout adopted by Vibe",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* ProviderHost.ProviderHost;
-        const fs = yield* FileSystem.FileSystem;
-        const newCheckout = yield* fs.makeTempDirectoryScoped({ directory: host.paths.baseDir });
-        const aliasDir = yield* fs.makeTempDirectoryScoped({ directory: host.paths.baseDir });
-        const alias = `${aliasDir}/checkout`;
-        yield* fs.symlink(newCheckout, alias);
-        yield* fs.writeFileString(`${host.paths.baseDir}/note.txt`, "outside the adopted checkout");
-        yield* fs.writeFileString(
-          `${newCheckout}/note.txt`,
-          "one\r\ntwo\r\nthree\r\n" + "x".repeat(1024 * 1024),
-        );
-        const { send, responses, runtime, providerThread, runtimePolicy } = yield* openFakeVibe(
-          (method) =>
-            method === "session/resume"
-              ? {
-                  result: { state: { session: { id: "native-session", cwd: `${newCheckout}/.` } } },
-                }
-              : undefined,
-        ).pipe(
-          Effect.provideService(ProviderHost.ProviderHost, {
-            ...host,
-            paths: { ...host.paths, cwd: host.paths.baseDir },
-          }),
-        );
-        yield* runtime.resumeThread({
-          providerThread,
-          runtimePolicy: { ...runtimePolicy, cwd: alias },
-        });
-        const readTextFile = (id: number, params: Record<string, unknown>) =>
-          send({
-            id,
-            method: "clientTool/readTextFile",
-            params: { sessionId: "native-session", ...params },
-          }).pipe(Effect.andThen(Queue.take(responses)));
-        expect(
-          yield* readTextFile(100, { path: `${alias}/note.txt`, line: 2, limit: 2 }),
-        ).toMatchObject({ result: { content: "two\nthree" } });
-        expect(yield* readTextFile(102, { path: `${host.paths.baseDir}/note.txt` })).toMatchObject({
-          error: { code: "invalid_params", message: "path is outside the workspace" },
-        });
-        expect(yield* readTextFile(101, { path: "note.txt" })).toMatchObject({
-          error: {
-            code: "invalid_params",
-            message: "Requested text exceeds the Vibe file response limit",
-          },
-        });
-      }),
   );
 
   it.effect("requires Vibe to confirm Full Access", () =>

@@ -171,7 +171,6 @@ describe("Vibe narration requests", () => {
             audioLocation: "environment",
             providerInstanceId,
             supportsSpeed: false,
-            supportsLanguage: false,
             models: [{ id: "alias", name: "Alias", voices: ["configured-voice"] }],
           });
         if (path.endsWith("/start")) return Response.json({ token: "narration-token" });

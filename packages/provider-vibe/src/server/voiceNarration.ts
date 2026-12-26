@@ -12,11 +12,9 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import type { VibeSettings } from "../settings.ts";
-import { spawnVibeAppServer } from "./appServerSupport.ts";
 import { asRecord, nonBlank } from "./record.ts";
+import { startVibeVoiceWorker, type VibeVoiceInput } from "./voiceWorker.ts";
 
 const isNarrationError = Schema.is(ProviderVoiceNarrationError);
 const isRequestError = Schema.is(VibeError.VibeAppServerRequestError);
@@ -81,44 +79,17 @@ export function narrationCatalogFromConfig(
   };
 }
 
-export const makeVibeVoiceNarration = Effect.fn("VibeVoiceNarration.make")(function* (input: {
-  readonly cwd: string;
-  readonly settings: VibeSettings;
-  readonly environment: NodeJS.ProcessEnv;
-  readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
-}) {
-  const { cwd } = input;
+export const makeVibeVoiceNarration = Effect.fn("VibeVoiceNarration.make")(function* (
+  input: VibeVoiceInput,
+) {
   // Vibe materializes its narrator on the first voice RPC and does not sync it on config/write.
   // Every job therefore gets a new disposable worker; a materialized worker is never reused.
   const narrationLock = yield* Semaphore.make(1);
 
-  const acquireWorker = Effect.fn("VibeVoiceNarration.worker")(function* (requestedCwd: string) {
-    if (requestedCwd !== cwd) return yield* narrationError("unavailable");
-    const { client } = yield* spawnVibeAppServer({
-      settings: input.settings,
-      cwd,
-      environment: {
-        ...input.environment,
-        VIBE_ENABLE_MCP: "false",
-        VIBE_ENABLE_CONNECTORS: "false",
-      },
-      clientName: "t3-code-narration",
-      capabilities: { callbackKinds: [] },
-    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, input.spawner));
-    const started = yield* client.sessionStart({
-      kind: "ephemeral",
-      agentConfig: {
-        cwd,
-        headless: true,
-        agent: "ask",
-        autoApprove: false,
-        disabledTools: ["*"],
-        trustWorkspace: false,
-      },
-      sessionOnly: true,
-    });
-    return { client, sessionId: started.state.session.id };
-  });
+  const acquireWorker = (requestedCwd: string) =>
+    requestedCwd === input.cwd
+      ? startVibeVoiceWorker(input, "t3-code-narration")
+      : Effect.fail(narrationError("unavailable"));
 
   const readConfig = (client: VibeAppServer.VibeAppServerClient, sessionId: string) =>
     client.configEffectiveRead(sessionId).pipe(Effect.mapError(mapNarrationError));

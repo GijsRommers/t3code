@@ -343,7 +343,6 @@ effectIt.effect.each([false, true])(
           audioLocation: "environment" as const,
           providerInstanceId,
           supportsSpeed: false,
-          supportsLanguage: false,
         }),
       );
       const start = vi.fn<VibeNarration.VibeNarrationStreams["Service"]["start"]>(() =>

@@ -225,7 +225,6 @@ export const SpeechSynthesisCatalog = Schema.Struct({
   /** False when the route has no client playback rate control, such as Vibe narration. */
   supportsSpeed: Schema.optionalKey(Schema.Boolean),
   /** False when the provider has no language field in its public request protocol. */
-  supportsLanguage: Schema.optionalKey(Schema.Boolean),
   /** Absent when the timings are `estimated`. */
   wordTimings: Schema.optionalKey(ReadAloudWordTimings),
   /**

@@ -1,21 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
-import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { VibeAppServerRequestError } from "@t3tools/vibe-app-server/errors";
 
 import { VibeSettings } from "../settings.ts";
 import {
   applyVibeHistoryPatch,
-  serveVibeFileTool,
-  stripT3PromptInstructions,
   buildVibeEnvironment,
   vibeAgentForRuntimeMode,
   vibeModelPickError,
@@ -140,41 +134,5 @@ describe("applyVibeHistoryPatch", () => {
       { type: "text", text: "b" },
       { type: "text", text: "c" },
     ]);
-  });
-});
-
-describe("serveVibeFileTool", () => {
-  it.effect("writes regular files in the checkout and refuses other targets", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-      const write = (path: string) =>
-        serveVibeFileTool("clientTool/writeTextFile", { path, content: "new" }, root);
-      yield* fs.writeFileString(`${root}/note.txt`, "old");
-      yield* write("note.txt");
-      yield* write("created.txt");
-      expect(yield* fs.readFileString(`${root}/note.txt`)).toBe("new");
-      expect(yield* fs.readFileString(`${root}/created.txt`)).toBe("new");
-      expect(yield* Effect.flip(write("."))).toMatchObject({
-        code: "invalid_params",
-        detail: "path must identify a regular file",
-      });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-});
-
-describe("stripT3PromptInstructions", () => {
-  it("recovers the user's text from T3's prompt envelope and leaves plain text alone", () => {
-    const prompt = t3OrchestrationPrompt({
-      prompt: "fix the bug\n\nplease",
-      hasT3Mcp: true,
-      hasDeviceTools: true,
-      hasBrowserTools: false,
-      orchestrationDelivered: false,
-      deviceInstructionsDelivered: false,
-      browserInstructionsDelivered: false,
-    });
-    expect(stripT3PromptInstructions(prompt)).toBe("fix the bug\n\nplease");
-    expect(stripT3PromptInstructions("plain")).toBe("plain");
   });
 });

@@ -12,7 +12,7 @@ import {
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
-import type { SkillSummary, VibeAppServerClient } from "@t3tools/vibe-app-server/client";
+import type { SkillSummary } from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
 
 import type { VibeSettings } from "../settings.ts";
@@ -74,13 +74,6 @@ export function vibeSlashCommandsFromSkills(
   return commands;
 }
 
-/** Reads one cwd's catalog through an already-connected client. */
-export const readVibeWorkspaceSlashCommands = (
-  client: Pick<VibeAppServerClient, "skillsList">,
-  cwd: string,
-): Effect.Effect<ReadonlyArray<ServerProviderSlashCommand>, VibeError.VibeAppServerError> =>
-  client.skillsList({ cwd, trustWorkspace: false }).pipe(Effect.map(vibeSlashCommandsFromSkills));
-
 /**
  * Discovers a cwd's catalog with a scoped, passive client: no session, no MCP
  * servers, no connectors, bounded by the probe timeout. Failures propagate so
@@ -106,7 +99,10 @@ export const discoverVibeWorkspaceSlashCommands = Effect.fn(
         },
         clientName: "t3-code-catalog-probe",
       },
-      (client) => readVibeWorkspaceSlashCommands(client, cwd),
+      (client) =>
+        client
+          .skillsList({ cwd, trustWorkspace: false })
+          .pipe(Effect.map(vibeSlashCommandsFromSkills)),
     ),
   ).pipe(
     Effect.timeoutOrElse({

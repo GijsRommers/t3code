@@ -20,172 +20,16 @@ import { asRecord, nonEmpty } from "./record.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
 
 import * as VibeAppServer from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
 
 export const VIBE_PROVIDER = ProviderDriverKind.make("vibe");
 export const VIBE_DEFAULT_BINARY = "vibe-app-server";
-const MAX_FILE_READ_BYTES = 32 * 1024 * 1024;
-const MAX_FILE_RESPONSE_BYTES = 1024 * 1024;
-
-const readVibeTextFile = Effect.fn("VibeAppServer.readTextFile")(
-  function* (file: string, line: number, limit: number | undefined) {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const method = "clientTool/readTextFile";
-    const invalid = (detail: string) =>
-      new VibeError.VibeAppServerRequestError({ method, code: "invalid_params", detail });
-    const readFailed = (cause: unknown) =>
-      new VibeError.VibeAppServerRequestError({
-        method,
-        code: "internal_error",
-        detail: "read failed",
-        cause,
-      });
-    const info = yield* fileSystem.stat(file).pipe(Effect.mapError(readFailed));
-    if (info.type !== "File") return yield* invalid("path must identify a regular file");
-
-    const wholeFile = line === 1 && limit === undefined;
-    if (wholeFile && info.size > BigInt(MAX_FILE_RESPONSE_BYTES)) {
-      return yield* invalid("Requested text exceeds the Vibe file response limit");
-    }
-    const chunks: Uint8Array[] = [];
-    let bytesRead = 0;
-    let responseBytes = 0;
-    let linesToSkip = line - 1;
-    let linesToRead = limit;
-    yield* fileSystem.stream(file, { bytesToRead: MAX_FILE_READ_BYTES + 1 }).pipe(
-      Stream.mapError(readFailed),
-      Stream.runForEachWhile((chunk) => {
-        let start = 0;
-        while (linesToSkip > 0) {
-          const newline = chunk.indexOf(10, start);
-          if (newline < 0) {
-            start = chunk.length;
-            break;
-          }
-          linesToSkip--;
-          start = newline + 1;
-        }
-        let end = chunk.length;
-        if (linesToRead !== undefined) {
-          for (
-            let newline = chunk.indexOf(10, start);
-            newline >= 0;
-            newline = chunk.indexOf(10, newline + 1)
-          ) {
-            if (--linesToRead === 0) {
-              end = newline + 1;
-              break;
-            }
-          }
-        }
-        bytesRead += end;
-        responseBytes += end - start;
-        if (responseBytes > MAX_FILE_RESPONSE_BYTES)
-          return Effect.fail(invalid("Requested text exceeds the Vibe file response limit"));
-        if (bytesRead > MAX_FILE_READ_BYTES)
-          return Effect.fail(invalid("Requested lines exceed the Vibe file scan limit"));
-        if (start < end) chunks.push(chunk.subarray(start, end));
-        return Effect.succeed(linesToRead !== 0);
-      }),
-    );
-    const content = Buffer.concat(chunks).toString("utf8");
-    if (wholeFile) return content;
-    const normalized = content.replaceAll("\r\n", "\n");
-    return linesToRead === 0 ? normalized.slice(0, -1) : normalized;
-  },
-  Effect.timeoutOrElse({
-    duration: "3 seconds",
-    orElse: () =>
-      Effect.fail(
-        new VibeError.VibeAppServerRequestError({
-          method: "clientTool/readTextFile",
-          code: "internal_error",
-          detail: "Timed out reading the requested file",
-        }),
-      ),
-  }),
-);
-
-type VibeFileTool = "clientTool/readTextFile" | "clientTool/writeTextFile";
-
-export const isVibeFileTool = (method: string): method is VibeFileTool =>
-  method === "clientTool/readTextFile" || method === "clientTool/writeTextFile";
-
-/** Serves Vibe's client file tools from the session checkout, rejecting paths outside it. */
-export const serveVibeFileTool = Effect.fn("VibeAppServer.serveFileTool")(function* (
-  method: VibeFileTool,
-  params: unknown,
-  root: string | undefined,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const refuse = (code: string, detail: string) =>
-    new VibeError.VibeAppServerRequestError({ method, code, detail });
-  if (root === undefined) return yield* refuse("conflict", "No attached Vibe checkout.");
-  const record = asRecord(params) ?? {};
-  const filePath = nonEmpty(record["path"]);
-  if (!filePath) return yield* refuse("invalid_params", "path is required");
-  const absolute = path.resolve(root, filePath);
-  // Canonicalize the parent directory so a symlinked ancestor cannot redirect the I/O
-  // outside the checkout, then contain-check the canonical target. This does not guard against
-  // a process swapping path components mid-request: it already has the user's file access.
-  const parent = yield* fileSystem
-    .realPath(path.dirname(absolute))
-    .pipe(Effect.orElseSucceed(() => path.dirname(absolute)));
-  const candidate = path.join(parent, path.basename(absolute));
-  const resolvedOption = yield* Effect.option(fileSystem.realPath(candidate));
-  const resolved = Option.getOrElse(resolvedOption, () => candidate);
-  // A dangling symlink at the final component resolves nowhere: reject it explicitly.
-  const linkOption = yield* Effect.option(fileSystem.readLink(candidate));
-  if (Option.isSome(linkOption) && Option.isNone(resolvedOption)) {
-    return yield* refuse("invalid_params", "path is a dangling symlink");
-  }
-  const relative = path.relative(root, resolved);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    return yield* refuse("invalid_params", "path is outside the workspace");
-  }
-  if (method === "clientTool/readTextFile") {
-    const line = record["line"] ?? 1;
-    const limit = record["limit"];
-    if (
-      typeof line !== "number" ||
-      !Number.isSafeInteger(line) ||
-      line < 1 ||
-      (limit != null && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1))
-    ) {
-      return yield* refuse("invalid_params", "line and limit must be positive integers.");
-    }
-    return { content: yield* readVibeTextFile(resolved, line, limit ?? undefined) };
-  }
-  const content = record["content"];
-  if (typeof content !== "string") return yield* refuse("invalid_params", "content is required");
-  // Writing to a FIFO or device can block forever, and the protocol reader awaits this handler.
-  const existing = yield* Effect.option(fileSystem.stat(resolved));
-  if (Option.isSome(existing) && existing.value.type !== "File") {
-    return yield* refuse("invalid_params", "path must identify a regular file");
-  }
-  yield* fileSystem.writeFileString(resolved, content).pipe(
-    Effect.mapError(
-      (cause) =>
-        new VibeError.VibeAppServerRequestError({
-          method,
-          code: "internal_error",
-          detail: "write failed",
-          cause,
-        }),
-    ),
-  );
-  return {};
-});
 
 /**
  * Applies a `history/entryUpdated` patch: RFC 6902 add/replace/remove plus Vibe's non-standard
@@ -253,14 +97,6 @@ export function applyVibeHistoryPatch(
     }
   }
   return result;
-}
-
-const T3_PROMPT_ENVELOPE =
-  /^<t3_code_orchestration_instructions>[\s\S]*?<\/t3_code_orchestration_instructions>\n\n<user_request>\n([\s\S]*)\n<\/user_request>$/;
-
-/** Vibe stores the prompt as sent; replayed user messages drop T3's instruction envelope. */
-export function stripT3PromptInstructions(text: string): string {
-  return T3_PROMPT_ENVELOPE.exec(text)?.[1] ?? text;
 }
 
 export const DEFAULT_VIBE_MODEL = "mistral-large-4-0";

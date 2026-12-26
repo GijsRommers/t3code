@@ -1,32 +1,14 @@
 import { expect, it } from "@effect/vitest";
 import type { ProviderVoiceNarrationEvent } from "@t3tools/provider-core/server/voiceNarration";
-import * as Cause from "effect/Cause";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { VibeSettings } from "../settings.ts";
+import { makeFakeVibeAppServer, type FakeReplier } from "./fakeVibeAppServer.ts";
 import { makeVibeVoiceNarration, narrationCatalogFromConfig } from "./voiceNarration.ts";
-
-type FakeMessage = { readonly method: string; readonly params: Record<string, unknown> };
-type FakeReply = (
-  | { readonly result: unknown }
-  | { readonly error: { readonly code: string; readonly message: string } }
-) & { readonly notifications?: ReadonlyArray<FakeMessage> };
-
-type FakeProcess = {
-  readonly id: number;
-  readonly sessionId: string;
-  readonly config: Record<string, unknown>;
-  readonly stdout: Queue.Queue<Uint8Array, Cause.Done>;
-  readonly exit: Deferred.Deferred<ChildProcessSpawner.ExitCode>;
-};
 
 const configFixture = () => ({
   active_tts_model: "alias-a",
@@ -65,133 +47,37 @@ const configFixture = () => ({
 });
 
 const fakeVibeProcess = Effect.fn("fakeVibeNarrationProcess")(function* (
-  reply: (
-    method: string,
-    params: Record<string, unknown>,
-    process: FakeProcess,
-  ) => FakeReply | undefined,
+  reply: (method: string, config: Record<string, unknown>) => ReturnType<FakeReplier> = () =>
+    undefined,
 ) {
-  const encoder = new TextEncoder();
-  const frame = (message: object) =>
-    encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  const processes = new Map<number, FakeProcess>();
-  const seenRequests: Array<{
-    readonly process: number;
-    readonly method: string;
-    readonly params: Record<string, unknown>;
-  }> = [];
-  let processCount = 0;
-  const spawner = ChildProcessSpawner.make(() =>
-    Effect.gen(function* () {
-      const id = ++processCount;
-      const processExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-      const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-      const process: FakeProcess = {
-        id,
-        sessionId: `native-session-${id}`,
-        config: configFixture(),
-        stdout,
-        exit: processExit,
-      };
-      processes.set(id, process);
-      yield* Effect.addFinalizer(() =>
-        Deferred.succeed(processExit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
-      );
-      const sendToProcess = (message: object) => Queue.offer(stdout, frame(message));
-      const decoder = new TextDecoder();
-      let buffer = "";
-      return ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(900_000_000 + id),
-        exitCode: Deferred.await(processExit),
-        exitStatus: Effect.map(Deferred.await(processExit), (code) => ({ _tag: "Exited", code })),
-        isRunning: Effect.succeed(true),
-        kill: () =>
-          Deferred.succeed(processExit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
-        unref: Effect.succeed(Effect.void),
-        stdin: Sink.forEach((chunk: Uint8Array) =>
-          Effect.gen(function* () {
-            buffer += decoder.decode(chunk, { stream: true });
-            while (buffer.includes("\n")) {
-              const end = buffer.indexOf("\n");
-              const message = JSON.parse(buffer.slice(0, end)) as Record<string, unknown>;
-              buffer = buffer.slice(end + 1);
-              if (!("id" in message) || !("method" in message)) continue;
-              const method = String(message["method"]);
-              const params = (message["params"] ?? {}) as Record<string, unknown>;
-              seenRequests.push({ process: id, method, params });
-              const custom = reply(method, params, process);
-              if (custom) {
-                for (const pushed of custom.notifications ?? []) {
-                  yield* sendToProcess(pushed);
-                }
-                if ("error" in custom) {
-                  yield* sendToProcess({ id: message["id"], error: custom.error });
-                } else {
-                  yield* sendToProcess({ id: message["id"], result: custom.result });
-                }
-                continue;
-              }
-              let result: unknown = {};
-              if (method === "initialize") {
-                result = { serverInfo: { name: "vibe-app-server", version: "3.2.9" } };
-              } else if (method === "session/start") {
-                result = { state: { session: { id: process.sessionId } } };
-              } else if (method === "config/effective/read") {
-                result = { config: process.config };
-              } else if (method === "config/write") {
-                for (const op of (params["ops"] ?? []) as Array<Record<string, unknown>>) {
-                  if (op["op"] !== "set" || typeof op["path"] !== "string") continue;
-                  const key = op["path"].slice(1);
-                  if (key === "active_tts_model" || key === "narrator_enabled")
-                    process.config[key] = op["value"];
-                }
-                result = { rejected: false, failures: [] };
-              } else if (method === "voice/narrate" || method === "voice/narrateCancel") {
-                result = { ok: true, error: null };
-              }
-              yield* sendToProcess({ id: message["id"], result });
-            }
-          }),
-        ),
-        stdout: Stream.fromQueue(stdout),
-        stderr: Stream.empty,
-        all: Stream.empty,
-        getInputFd: () => Sink.drain,
-        getOutputFd: () => Stream.empty,
-      });
-    }),
-  );
+  const configs = new Map<number, Record<string, unknown>>();
+  const { spawner, ...fake } = yield* makeFakeVibeAppServer((method, params, process) => {
+    const config: Record<string, unknown> = configs.get(process) ?? configFixture();
+    configs.set(process, config);
+    const custom = reply(method, config);
+    if (custom) return custom;
+    if (method === "session/start")
+      return { result: { state: { session: { id: `native-session-${process}` } } } };
+    if (method === "config/effective/read") return { result: { config } };
+    if (method === "config/write") {
+      for (const { path, value } of params["ops"] as ReadonlyArray<{
+        path: string;
+        value: unknown;
+      }>)
+        config[path.slice(1)] = value;
+      return { result: { rejected: false, failures: [] } };
+    }
+    if (method === "voice/narrate" || method === "voice/narrateCancel")
+      return { result: { ok: true, error: null } };
+    return undefined;
+  });
   const service = yield* makeVibeVoiceNarration({
     cwd: "/tmp",
     settings: defaultVibeSettings,
     environment: {},
     spawner,
   });
-  const send = (processId: number, message: FakeMessage) =>
-    Effect.suspend(() => {
-      const process = processes.get(processId);
-      return process
-        ? Queue.offer(process.stdout, frame(message)).pipe(Effect.asVoid)
-        : Effect.die(`Unknown fake process ${processId}`);
-    });
-  return {
-    service,
-    seenRequests,
-    send,
-    count: () => processCount,
-    crash: (processId: number) =>
-      Effect.suspend(() => {
-        const process = processes.get(processId);
-        return process
-          ? Deferred.succeed(process.exit, ChildProcessSpawner.ExitCode(1)).pipe(Effect.asVoid)
-          : Effect.die(`Unknown fake process ${processId}`);
-      }),
-    hasExited: (processId: number) =>
-      Effect.suspend(() => {
-        const process = processes.get(processId);
-        return process ? Deferred.isDone(process.exit) : Effect.succeed(false);
-      }),
-  };
+  return { ...fake, service };
 });
 
 const defaultVibeSettings = Schema.decodeSync(VibeSettings)({});
@@ -235,7 +121,7 @@ it.effect("uses a fresh disposable worker for catalog and every narration select
     const catalog = yield* running.service.catalog({ cwd: "/tmp" }).pipe(Effect.scoped);
     expect(catalog.models.map((model) => model.alias)).toEqual(["alias-a", "alias-b"]);
     expect(running.count()).toBe(1);
-    expect(yield* running.hasExited(1)).toBe(true);
+    expect(yield* running.hasExited).toBe(true);
 
     const firstScope = yield* Scope.make();
     const first = yield* running.service
@@ -278,7 +164,7 @@ it.effect("uses a fresh disposable worker for catalog and every narration select
       { type: "done" },
     ] satisfies ReadonlyArray<ProviderVoiceNarrationEvent>);
     yield* Scope.close(firstScope, Exit.void);
-    expect(yield* running.hasExited(2)).toBe(true);
+    expect(yield* running.hasExited).toBe(true);
 
     const secondScope = yield* Scope.make();
     yield* running.service
@@ -301,7 +187,7 @@ it.effect("uses a fresh disposable worker for catalog and every narration select
 
 it.effect("serializes host narration and releases the lock with the job scope", () =>
   Effect.gen(function* () {
-    const running = yield* fakeVibeProcess(() => undefined);
+    const running = yield* fakeVibeProcess();
     const scope = yield* Scope.make();
     yield* running.service
       .start({ cwd: "/tmp", text: "First", model: "alias-a", voice: "voice-a" })
@@ -325,7 +211,7 @@ it.effect("serializes host narration and releases the lock with the job scope", 
 
 it.effect("rejects a voice outside the selected public alias before writing config", () =>
   Effect.gen(function* () {
-    const running = yield* fakeVibeProcess(() => undefined);
+    const running = yield* fakeVibeProcess();
     const failure = yield* Effect.flip(
       running.service
         .start({ cwd: "/tmp", text: "Read", model: "alias-a", voice: "voice-b" })
@@ -334,15 +220,15 @@ it.effect("rejects a voice outside the selected public alias before writing conf
     expect(failure.reason).toBe("model-unavailable");
     expect(running.seenRequests.some((request) => request.method === "config/write")).toBe(false);
     expect(running.seenRequests.some((request) => request.method === "voice/narrate")).toBe(false);
-    expect(yield* running.hasExited(1)).toBe(true);
+    expect(yield* running.hasExited).toBe(true);
   }),
 );
 
 it.effect("detects a config revision instead of narrating with a changed voice", () =>
   Effect.gen(function* () {
-    const running = yield* fakeVibeProcess((method, _params, process) => {
+    const running = yield* fakeVibeProcess((method, config) => {
       if (method !== "config/write") return undefined;
-      const models = process.config["tts_models"] as Array<Record<string, unknown>>;
+      const models = config["tts_models"] as Array<Record<string, unknown>>;
       models[1] = { ...models[1]!, voice: "changed-voice" };
       return { result: { rejected: false, failures: [] } };
     });
@@ -372,7 +258,7 @@ it.effect.each([
     );
     expect(failure.reason).toBe(reason);
     expect(failure.detail).not.toContain(error);
-    expect(yield* running.hasExited(1)).toBe(true);
+    expect(yield* running.hasExited).toBe(true);
   }),
 );
 
@@ -387,7 +273,7 @@ it.effect("maps asynchronous notifications to safe events and cancellation to do
     const stream = yield* running.service
       .start({ cwd: "/tmp", text: "Read", model: "alias-a", voice: "voice-a" })
       .pipe(Scope.provide(scope));
-    yield* running.send(1, {
+    yield* running.send({
       method: "voice/narrationError",
       params: { error: "sensitive upstream diagnostic" },
     });
@@ -414,14 +300,14 @@ it.effect("maps asynchronous notifications to safe events and cancellation to do
 
 it.effect("reports a worker exit instead of leaving the event stream pending", () =>
   Effect.gen(function* () {
-    const running = yield* fakeVibeProcess(() => undefined);
+    const running = yield* fakeVibeProcess();
     const stream = yield* running.service.start({
       cwd: "/tmp",
       text: "Read",
       model: "alias-a",
       voice: "voice-a",
     });
-    yield* running.crash(1);
+    yield* running.crash;
     expect(yield* Stream.runHead(stream.events)).toMatchObject({
       value: {
         type: "error",

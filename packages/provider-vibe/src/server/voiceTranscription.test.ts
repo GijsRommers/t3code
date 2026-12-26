@@ -1,113 +1,26 @@
 import { expect, it } from "@effect/vitest";
 import type { ProviderVoiceTranscriptionEvent } from "@t3tools/provider-core/server/voiceTranscription";
-import * as Cause from "effect/Cause";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { VibeSettings } from "../settings.ts";
+import { makeFakeVibeAppServer, type FakeReplier } from "./fakeVibeAppServer.ts";
 import { makeVibeVoiceTranscription } from "./voiceTranscription.ts";
 
-type FakeMessage = { readonly method: string; readonly params: Record<string, unknown> };
-type FakeReply = (
-  | { readonly result: unknown }
-  | { readonly error: { readonly code: string; readonly message: string } }
-) & { readonly notifications?: ReadonlyArray<FakeMessage> };
-
-const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (
-  reply: (method: string, params: Record<string, unknown>) => FakeReply | undefined,
-) {
-  const encoder = new TextEncoder();
-  const frame = (message: object) =>
-    encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  let activeStdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-  let exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-  const seenRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  let processCount = 0;
-  const spawner = ChildProcessSpawner.make(() =>
-    Effect.gen(function* () {
-      processCount++;
-      const processExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-      exited = processExit;
-      const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
-      activeStdout = stdout;
-      yield* Effect.addFinalizer(() =>
-        Deferred.succeed(processExit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
-      );
-      const sendToProcess = (message: object) => Queue.offer(stdout, frame(message));
-      const decoder = new TextDecoder();
-      let buffer = "";
-      return ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(900_000_000 + processCount),
-        exitCode: Deferred.await(processExit),
-        exitStatus: Effect.map(Deferred.await(processExit), (code) => ({ _tag: "Exited", code })),
-        isRunning: Effect.succeed(true),
-        kill: () =>
-          Deferred.succeed(processExit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
-        unref: Effect.succeed(Effect.void),
-        stdin: Sink.forEach((chunk: Uint8Array) =>
-          Effect.gen(function* () {
-            buffer += decoder.decode(chunk, { stream: true });
-            while (buffer.includes("\n")) {
-              const end = buffer.indexOf("\n");
-              const message = JSON.parse(buffer.slice(0, end)) as Record<string, unknown>;
-              buffer = buffer.slice(end + 1);
-              if (!("id" in message) || !("method" in message)) continue;
-              const method = String(message["method"]);
-              const params = (message["params"] ?? {}) as Record<string, unknown>;
-              seenRequests.push({ method, params });
-              const custom = reply(method, params);
-              if (custom) {
-                for (const pushed of custom.notifications ?? []) {
-                  yield* sendToProcess(pushed);
-                }
-                if ("error" in custom) {
-                  yield* sendToProcess({ id: message["id"], error: custom.error });
-                } else {
-                  yield* sendToProcess({ id: message["id"], result: custom.result });
-                }
-                continue;
-              }
-              let result: unknown = {};
-              if (method === "initialize") {
-                result = { serverInfo: { name: "vibe-app-server", version: "3.2.9" } };
-              }
-              if (method === "session/start") {
-                result = { state: { session: { id: "native-session" } } };
-              }
-              yield* sendToProcess({ id: message["id"], result });
-            }
-          }),
-        ),
-        stdout: Stream.fromQueue(stdout),
-        stderr: Stream.empty,
-        all: Stream.empty,
-        getInputFd: () => Sink.drain,
-        getOutputFd: () => Stream.empty,
-      });
-    }),
-  );
-  const send = (message: FakeMessage) => Queue.offer(activeStdout, frame(message));
+const fakeVibeProcess = Effect.fn("fakeVibeProcess")(function* (reply: FakeReplier) {
+  const { spawner, ...fake } = yield* makeFakeVibeAppServer(reply);
   const service = yield* makeVibeVoiceTranscription({
     cwd: "/tmp",
     settings: defaultVibeSettings,
     environment: {},
     spawner,
   });
-  return {
-    service,
-    seenRequests,
-    send,
-    crash: Effect.suspend(() => Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1))),
-    hasExited: Effect.suspend(() => Deferred.isDone(exited)),
-  };
+  return { ...fake, service };
 });
 
 const defaultVibeSettings = Schema.decodeSync(VibeSettings)({});

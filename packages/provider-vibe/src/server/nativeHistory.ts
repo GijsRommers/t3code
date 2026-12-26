@@ -11,7 +11,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import { stripT3PromptInstructions, VIBE_PROVIDER } from "./appServerSupport.ts";
+import { stripT3PromptInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import { adapterError, protocolError } from "./errors.ts";
 import { entryTime, isOpenHistoryEntry } from "./historyItems.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";

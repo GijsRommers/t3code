@@ -82,16 +82,8 @@ export const MistralVoiceCatalog = Schema.Struct({
 export type MistralVoiceCatalog = typeof MistralVoiceCatalog.Type;
 
 export type MistralSynthesisCatalog = {
-  readonly models: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly responseFormats: ReadonlyArray<string>;
-  }>;
-  readonly voices: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly languages: ReadonlyArray<string>;
-  }>;
+  readonly models: ReturnType<typeof mistralSynthesisChoices>;
+  readonly voices: ReturnType<typeof mistralVoiceChoices>;
 };
 
 /** Offline speech models from the same public model catalog, never the transcription fallback. */
@@ -127,7 +119,6 @@ const forceableSpeechLanguages = new Set(
 );
 
 export function mistralSpeechLanguage(intent: string): string | undefined {
-  if (intent === "auto") return undefined;
   const base = intent.trim().split("-")[0]?.toLowerCase() ?? "";
   return forceableSpeechLanguages.has(base) ? base : undefined;
 }
@@ -143,12 +134,7 @@ export function mistralVoiceChoices({ data }: MistralVoiceCatalog) {
     const id = voice.type === "preset" ? voice.slug?.trim() || voice.id : voice.id;
     if (!validVoiceId(id)) return [];
     const languages = [
-      ...new Set(
-        (voice.languages ?? []).flatMap((language) => {
-          const code = mistralSpeechLanguage(language);
-          return code ? [code] : [];
-        }),
-      ),
+      ...new Set(voice.languages?.map(mistralSpeechLanguage).filter((code) => code !== undefined)),
     ];
     return [{ id, name: voice.name.trim() || id, languages }];
   });

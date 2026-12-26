@@ -193,19 +193,24 @@ export function readAloudCatalogKey(settings: ReadAloudSettings): string {
   return JSON.stringify([settings.environmentId, settings.provider, settings.providerInstanceId]);
 }
 
-export function readAloudSelectionUnavailable(
-  settings: ReadAloudSettings,
-  catalog: SpeechSynthesisCatalog,
+export function loadVibeNarrationCatalog(
+  prepared: PreparedConnection,
+  instance: ReadAloudSettings["providerInstanceId"],
+  run: RunEnvironmentSpeech,
+  signal: AbortSignal,
 ) {
-  if (settings.provider !== "vibe" && settings.provider !== "mistral") return false;
-  const model = catalog.models.find(
-    (entry) => entry.id === (settings.model || catalog.defaultModel),
-  );
-  return (
-    !model ||
-    !model.voices.length ||
-    Boolean(settings.voice && !model.voices.includes(settings.voice))
-  );
+  if (!instance) return Promise.reject(new Error("Choose a Vibe provider for host narration."));
+  return run(getVibeNarrationModels(prepared, instance), signal);
+}
+
+export function readAloudSelection(settings: ReadAloudSettings, catalog: SpeechSynthesisCatalog) {
+  const model = settings.model || catalog.defaultModel;
+  const selected = catalog.models.find((entry) => entry.id === model);
+  const unavailable =
+    (settings.provider === "vibe" || settings.provider === "mistral") &&
+    (!selected?.voices.length ||
+      Boolean(settings.voice && !selected.voices.includes(settings.voice)));
+  return { model, selected, unavailable };
 }
 
 /** Installed provider instances that advertise the public Vibe narration protocol. */
@@ -529,7 +534,7 @@ export function createEnvironmentVibeNarration(options: {
       const prepared = settings.environmentId ? options.connection(settings.environmentId) : null;
       if (!prepared)
         throw new Error("Connect to the read-aloud environment selected in Settings → Voice.");
-      const key = JSON.stringify([settings.environmentId, providerInstanceId]);
+      const key = readAloudCatalogKey(settings);
       let entry = catalogs.get(signal);
       if (!entry || entry.key !== key) {
         entry = {
@@ -543,8 +548,7 @@ export function createEnvironmentVibeNarration(options: {
       if (catalog.error) throw new Error(catalog.error);
       if (catalog.audioLocation !== "environment")
         throw new Error("The selected Vibe provider did not return a host-narration catalog.");
-      const model = settings.model || catalog.defaultModel;
-      const selected = catalog.models.find((entry) => entry.id === model);
+      const { model, selected } = readAloudSelection(settings, catalog);
       // Keep the start response even if stopped mid-request. Its token is needed to silence the host.
       const { token } = await options.run(
         startVibeNarration(prepared, providerInstanceId, {
@@ -556,24 +560,18 @@ export function createEnvironmentVibeNarration(options: {
 
       const owner = new AbortController();
       let settled = false;
-      let resolveFinished: () => void = () => {};
-      let rejectFinished: (error: Error) => void = () => {};
-      const finished = new Promise<void>((resolve, reject) => {
-        resolveFinished = resolve;
-        rejectFinished = reject;
-      });
-      const onAbort = () => stop();
-      const cleanup = () => signal.removeEventListener("abort", onAbort);
+      const finished = Promise.withResolvers<void>();
+      const cancel = () => void options.run(cancelVibeNarration(prepared, token)).catch(() => {});
       const stop = () => {
         if (settled) return;
         settled = true;
         owner.abort();
-        cleanup();
-        void options.run(cancelVibeNarration(prepared, token)).catch(() => {});
-        resolveFinished();
+        signal.removeEventListener("abort", stop);
+        cancel();
+        finished.resolve();
       };
       if (signal.aborted) stop();
-      else signal.addEventListener("abort", onAbort, { once: true });
+      else signal.addEventListener("abort", stop, { once: true });
 
       void (async () => {
         let after = 0;
@@ -587,20 +585,20 @@ export function createEnvironmentVibeNarration(options: {
             after = status.revision;
             if (status.state === "active") continue;
             settled = true;
-            cleanup();
-            if (status.state === "done") resolveFinished();
+            signal.removeEventListener("abort", stop);
+            if (status.state === "done") finished.resolve();
             else
-              rejectFinished(
+              finished.reject(
                 new Error(status.error || "Vibe could not narrate on the selected environment."),
               );
             return;
           }
         } catch (error) {
-          if (settled || owner.signal.aborted) return;
-          void options.run(cancelVibeNarration(prepared, token)).catch(() => {});
+          if (settled) return;
+          cancel();
           settled = true;
-          cleanup();
-          rejectFinished(
+          signal.removeEventListener("abort", stop);
+          finished.reject(
             error instanceof Error
               ? error
               : new Error("Vibe could not narrate on the selected environment."),
@@ -613,7 +611,7 @@ export function createEnvironmentVibeNarration(options: {
         // The public Vibe protocol has no pause RPC. The shared controller hides this control.
         pause: () => {},
         stop,
-        finished,
+        finished: finished.promise,
       };
     },
   };

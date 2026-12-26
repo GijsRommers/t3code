@@ -5,10 +5,7 @@ import {
   type VibeNarrationStatus,
 } from "@t3tools/contracts/readAloud";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import {
-  ProviderVoiceNarrationError,
-  type ProviderVoiceNarration,
-} from "@t3tools/provider-core/server/voiceNarration";
+import { ProviderVoiceNarrationError } from "@t3tools/provider-core/server/voiceNarration";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Exit from "effect/Exit";
@@ -38,14 +35,8 @@ const asSpeechError = (cause: unknown): SpeechSynthesisError => {
   return new SpeechSynthesisError({ provider: "vibe", reason: "unavailable", cause });
 };
 
-type NarrationProgress = {
-  readonly state: "active" | "done" | "error";
-  readonly revision: number;
-  readonly error?: string | undefined;
-};
-
 type Job = {
-  readonly progress: SubscriptionRef.SubscriptionRef<NarrationProgress>;
+  readonly progress: SubscriptionRef.SubscriptionRef<VibeNarrationStatus>;
   readonly scope: Scope.Closeable;
   fiber?: Fiber.Fiber<void, never>;
   cancel?: Effect.Effect<void, SpeechSynthesisError>;
@@ -94,7 +85,7 @@ const make = Effect.gen(function* () {
   const catalog = Effect.fn("VibeNarrationStreams.catalog")(function* (
     providerInstanceId: ProviderInstanceId,
   ) {
-    const narration: ProviderVoiceNarration = yield* narrationFor(providerInstanceId);
+    const narration = yield* narrationFor(providerInstanceId);
     const result = yield* narration
       .catalog({ cwd: config.cwd })
       .pipe(Effect.scoped, Effect.mapError(asSpeechError));
@@ -125,7 +116,7 @@ const make = Effect.gen(function* () {
   });
 
   // Terminal state is sticky. Late prep/done/error notifications only wake status readers once.
-  const publish = (job: Job, state: "active" | "done" | "error", error?: string) =>
+  const publish = (job: Job, state: VibeNarrationStatus["state"], error?: string) =>
     SubscriptionRef.update(job.progress, (current) =>
       current.state !== "active"
         ? current
@@ -166,7 +157,7 @@ const make = Effect.gen(function* () {
     const token = yield* random.uuidV4();
     const jobScope = yield* Scope.make();
     const job: Job = {
-      progress: yield* SubscriptionRef.make<NarrationProgress>({ state: "active", revision: 0 }),
+      progress: yield* SubscriptionRef.make<VibeNarrationStatus>({ state: "active", revision: 0 }),
       scope: jobScope,
       idle: 0,
       cancelRequested: false,
@@ -230,12 +221,7 @@ const make = Effect.gen(function* () {
       Stream.runHead,
       Effect.timeoutOption("10 seconds"),
     );
-    const current = yield* SubscriptionRef.get(job.progress);
-    return {
-      state: current.state,
-      revision: current.revision,
-      ...(current.error === undefined ? {} : { error: current.error }),
-    };
+    return yield* SubscriptionRef.get(job.progress);
   });
 
   const cancel = Effect.fn("VibeNarrationStreams.cancel")(function* (token: string) {

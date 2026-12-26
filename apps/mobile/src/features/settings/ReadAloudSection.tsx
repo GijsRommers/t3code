@@ -24,14 +24,14 @@ import {
   downloadSpeechSynthesisModel,
   getCloudSpeechKeys,
   getSpeechSynthesisModels,
-  getVibeNarrationModels,
   isSpeechModelBusyError,
   removeSpeechSynthesisModel,
   setCloudSpeechKey,
   speechModelDownloadErrorDetail,
 } from "@t3tools/client-runtime/voice-input";
 import {
-  readAloudSelectionUnavailable,
+  readAloudSelection,
+  loadVibeNarrationCatalog,
   readAloudCatalogKey,
   vibeNarrationProviders,
 } from "@t3tools/client-runtime/read-aloud";
@@ -98,7 +98,7 @@ export function ReadAloudSection() {
       ? catalogState.failed
         ? gt`Could not load speech models. Check the environment connection and speech server setup.`
         : catalog.error ||
-          (catalog.models.length && readAloudSelectionUnavailable(settings, catalog)
+          (catalog.models.length && readAloudSelection(settings, catalog).unavailable
             ? gt`Choose a new model or voice.`
             : "")
       : "";
@@ -152,9 +152,7 @@ export function ReadAloudSection() {
         : runSpeech(getCloudSpeechKeys(prepared), abort.signal).catch(() => null);
     const catalogRequest =
       settings.provider === "vibe"
-        ? settings.providerInstanceId
-          ? runSpeech(getVibeNarrationModels(prepared, settings.providerInstanceId), abort.signal)
-          : Promise.reject(new Error("Choose a Vibe provider for host narration."))
+        ? loadVibeNarrationCatalog(prepared, settings.providerInstanceId, runSpeech, abort.signal)
         : runSpeech(getSpeechSynthesisModels(prepared, settings.provider), abort.signal);
     void Promise.all([catalogRequest, keys]).then(
       ([value, keys]) => {

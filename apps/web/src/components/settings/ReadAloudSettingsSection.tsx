@@ -2,7 +2,8 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
 import {
-  readAloudSelectionUnavailable,
+  readAloudSelection,
+  loadVibeNarrationCatalog,
   readAloudCatalogKey,
   vibeNarrationProviders,
 } from "@t3tools/client-runtime/read-aloud";
@@ -15,7 +16,6 @@ import {
   downloadSpeechSynthesisModel,
   getCloudSpeechKeys,
   getSpeechSynthesisModels,
-  getVibeNarrationModels,
   isSpeechModelBusyError,
   linkSpeechSynthesisModels,
   removeSpeechSynthesisModel,
@@ -614,7 +614,7 @@ export function ReadAloudSettingsSection() {
       ? catalogState.failed
         ? gt`Could not load speech models. Check the selected environment and provider configuration.`
         : catalog.error ||
-          (catalog.models.length && readAloudSelectionUnavailable(settings, catalog)
+          (catalog.models.length && readAloudSelection(settings, catalog).unavailable
             ? gt`Choose a new model or voice.`
             : "")
       : "";
@@ -655,11 +655,12 @@ export function ReadAloudSettingsSection() {
     const abort = new AbortController();
     const request =
       settings.provider === "vibe"
-        ? settings.providerInstanceId
-          ? runEnvironmentSpeech(getVibeNarrationModels(prepared, settings.providerInstanceId), {
-              signal: abort.signal,
-            })
-          : Promise.reject(new Error("Choose a Vibe provider for host narration."))
+        ? loadVibeNarrationCatalog(
+            prepared,
+            settings.providerInstanceId,
+            (effect, signal) => runEnvironmentSpeech(effect, { signal }),
+            abort.signal,
+          )
         : runEnvironmentSpeech(getSpeechSynthesisModels(prepared, settings.provider), {
             signal: abort.signal,
           });

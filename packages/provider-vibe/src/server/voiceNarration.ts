@@ -4,7 +4,7 @@ import {
   type ProviderVoiceNarrationCatalog,
   type ProviderVoiceNarrationEvent,
 } from "@t3tools/provider-core/server/voiceNarration";
-import * as VibeAppServer from "@t3tools/vibe-app-server/client";
+import type * as VibeAppServer from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -20,7 +20,6 @@ import { asRecord, nonBlank } from "./record.ts";
 
 const isNarrationError = Schema.is(ProviderVoiceNarrationError);
 const isRequestError = Schema.is(VibeError.VibeAppServerRequestError);
-const decodeNarrationError = Schema.decodeUnknownEffect(VibeAppServer.VoiceNarrationError);
 const SAFE_ERROR = "Vibe narration is unavailable on the selected environment.";
 const MODEL_ERROR = "Choose an available Vibe speech model and voice in Settings → Voice.";
 
@@ -143,9 +142,8 @@ export const makeVibeVoiceNarration = Effect.fn("VibeVoiceNarration.make")(funct
     const catalog = narrationCatalogFromConfig(before);
     const alias = input.model || catalog.activeModel || catalog.models[0]?.alias || "";
     const model = catalog.models.find((candidate) => candidate.alias === alias);
-    if (!model) return yield* narrationError("model-unavailable");
-    const voice = input.voice || model.voice;
-    if (voice !== model.voice) return yield* narrationError("model-unavailable");
+    if (!model || (input.voice && input.voice !== model.voice))
+      return yield* narrationError("model-unavailable");
 
     // These are session overrides in a disposable ephemeral worker, not the user's global config.
     // They must be present before the first voice RPC materializes NarratorManager.
@@ -174,29 +172,16 @@ export const makeVibeVoiceNarration = Effect.fn("VibeVoiceNarration.make")(funct
       return yield* responseError(written.reason ?? written.failures?.join("; "));
 
     const after = yield* readConfig(client, sessionId);
-    const selectedBefore = (before.tts_models ?? []).find(
-      (candidate) => candidate.alias === model.alias,
-    );
-    const selectedAfter = (after.tts_models ?? []).find(
-      (candidate) => candidate.alias === model.alias,
-    );
-    const providerBefore = (before.tts_providers ?? []).find(
-      (candidate) => candidate.name === model.provider,
-    );
-    const providerAfter = (after.tts_providers ?? []).find(
-      (candidate) => candidate.name === model.provider,
-    );
-    if (
-      !Equal.equals(selectedBefore, selectedAfter) ||
-      !Equal.equals(providerBefore, providerAfter)
-    )
+    const selected = (config: VibeAppServer.ConfigEffective) =>
+      config.tts_models?.find((candidate) => candidate.alias === model.alias);
+    const provider = (config: VibeAppServer.ConfigEffective) =>
+      config.tts_providers?.find((candidate) => candidate.name === model.provider);
+    const active = selected(after);
+    if (!Equal.equals(selected(before), active) || !Equal.equals(provider(before), provider(after)))
       return yield* narrationError("key-changed");
-    const active = (after.tts_models ?? []).find(
-      (candidate) => candidate.alias === after.active_tts_model,
-    );
     if (after.active_tts_model !== model.alias || active?.voice !== model.voice)
       return yield* narrationError("model-unavailable");
-    if (after.narrator_enabled !== true || active?.response_format !== "wav")
+    if (after.narrator_enabled !== true || active.response_format !== "wav")
       return yield* narrationError("unavailable");
 
     const events = yield* Queue.unbounded<ProviderVoiceNarrationEvent>();
@@ -207,14 +192,11 @@ export const makeVibeVoiceNarration = Effect.fn("VibeVoiceNarration.make")(funct
         if (event.type !== "prep") finished = true;
         return Queue.offer(events, event).pipe(Effect.asVoid);
       });
-    yield* client.handleUnknownServerNotification((method, params) => {
+    yield* client.handleUnknownServerNotification((method) => {
       if (method === "voice/narrationPrep") return offer({ type: "prep" });
       if (method === "voice/narrationDone") return offer({ type: "done" });
-      if (method !== "voice/narrationError") return Effect.void;
-      return decodeNarrationError(params).pipe(
-        Effect.flatMap(() => offer({ type: "error", message: SAFE_ERROR })),
-        Effect.catch(() => offer({ type: "error", message: SAFE_ERROR })),
-      );
+      if (method === "voice/narrationError") return offer({ type: "error", message: SAFE_ERROR });
+      return Effect.void;
     });
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {

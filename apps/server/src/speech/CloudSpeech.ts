@@ -168,32 +168,24 @@ const mistralSpeechAudio = (
   let event = "";
   let data: string[] = [];
   let done = false;
-  let audioBytes = 0;
-  const takeEvent = () => {
-    const current = event || data.length ? { event, data: data.join("\n") } : undefined;
+  let hasAudio = false;
+  const flushEvent = Stream.suspend(() => {
+    if (!event && !data.length) return Stream.empty;
+    const current = { event, data: data.join("\n") };
     event = "";
     data = [];
-    return current;
-  };
+    return Stream.make(current);
+  });
   const events = response.stream.pipe(
     Stream.decodeText(),
     Stream.splitLines,
     Stream.flatMap((line) => {
-      if (line === "")
-        return Stream.suspend(() => {
-          const current = takeEvent();
-          return Stream.fromIterable(current ? [current] : []);
-        });
+      if (line === "") return flushEvent;
       if (line.startsWith("event:")) event = line.slice(6).trim();
       else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
       return Stream.empty;
     }),
-    Stream.concat(
-      Stream.suspend(() => {
-        const current = takeEvent();
-        return Stream.fromIterable(current ? [current] : []);
-      }),
-    ),
+    Stream.concat(flushEvent),
   );
   return events.pipe(
     Stream.mapEffect((raw) =>
@@ -214,14 +206,14 @@ const mistralSpeechAudio = (
         const encoded = payload.audio_data ?? payload.audioData;
         if (!encoded) return yield* unavailable();
         const audio = yield* mistralAudioBytes(encoded, provider);
-        audioBytes += audio.byteLength;
+        hasAudio = true;
         return { type, audio };
       }),
     ),
     Stream.takeUntil((event) => event.type === "speech.audio.done"),
     Stream.flatMap((event) => (event.audio ? Stream.make(event.audio) : Stream.empty)),
     Stream.concat(
-      Stream.suspend(() => (done && audioBytes > 0 ? Stream.empty : Stream.fail(unavailable()))),
+      Stream.suspend(() => (done && hasAudio ? Stream.empty : Stream.fail(unavailable()))),
     ),
   );
 };
@@ -569,11 +561,11 @@ export const layer = Layer.effect(
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
     const digest = yield* Digest.Digest.pipe(Effect.provide(Digest.layerWebCrypto));
+    const keyFingerprint = (key: string) =>
+      digest.digestHex(Digest.sha256, new TextEncoder().encode(key)).pipe(Effect.orDie);
     let cached: { fingerprint: string; catalog: MistralSpeechModels; expires: number } | undefined;
     const catalogForKey = Effect.fn("CloudSpeech.mistralCatalog")(function* (key: string) {
-      const fingerprint = yield* digest
-        .digestHex(Digest.sha256, new TextEncoder().encode(key))
-        .pipe(Effect.orDie);
+      const fingerprint = yield* keyFingerprint(key);
       const previous = cached?.fingerprint === fingerprint ? cached : undefined;
       if (previous && previous.expires > (yield* Clock.currentTimeMillis)) return previous.catalog;
       const unavailable = () =>
@@ -628,9 +620,7 @@ export const layer = Layer.effect(
       key: string,
       refresh: boolean,
     ) {
-      const fingerprint = yield* digest
-        .digestHex(Digest.sha256, new TextEncoder().encode(key))
-        .pipe(Effect.orDie);
+      const fingerprint = yield* keyFingerprint(key);
       const previous =
         !refresh && synthesisCached?.fingerprint === fingerprint ? synthesisCached : undefined;
       if (previous && previous.expires > (yield* Clock.currentTimeMillis)) return previous.catalog;
@@ -638,7 +628,7 @@ export const layer = Layer.effect(
         isSynthesisError(cause)
           ? cause
           : new SpeechSynthesisError({ provider: "mistral", reason: "unavailable", cause });
-      const result = yield* Effect.gen(function* () {
+      const catalog = yield* Effect.gen(function* () {
         const response = yield* execute(
           HttpClientRequest.get("https://api.mistral.ai/v1/models").pipe(authorize("mistral", key)),
         ).pipe(Effect.mapError(unavailable));
@@ -651,10 +641,7 @@ export const layer = Layer.effect(
         const modelCatalog = yield* HttpClientResponse.schemaBodyJson(MistralCatalog)(
           response,
         ).pipe(Effect.mapError(unavailable));
-        const voices = new Map<
-          string,
-          { id: string; name: string; languages: ReadonlyArray<string> }
-        >();
+        const voices = new Map<string, MistralSynthesisCatalog["voices"][number]>();
         let pageToken: string | undefined;
         for (let page = 0; page < 20; page++) {
           const query = new URLSearchParams({ page_size: "100", type: "all" });
@@ -684,10 +671,7 @@ export const layer = Layer.effect(
         };
       }).pipe(
         Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.fail(unavailable()) }),
-        Effect.result,
       );
-      if (result._tag === "Failure") return yield* result.failure;
-      const catalog = result.success;
       synthesisCached = {
         fingerprint,
         catalog,

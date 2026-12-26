@@ -305,28 +305,14 @@ const McpAppCallToolResult = Schema.Struct({
   }),
 });
 const McpAppReadResourceResult = Schema.Struct({ contents: Schema.Array(Schema.Unknown) });
-const VoiceTranscribeStartResult = Schema.Struct({
+const VoiceResult = Schema.Struct({
   ok: Schema.Boolean,
   error: Schema.optional(Schema.NullOr(Schema.String)),
 });
-const VoiceTranscribeStopResult = Schema.Struct({
-  ok: Schema.Boolean,
+const VoiceTranscribeStopResult = VoiceResult.mapFields((fields) => ({
+  ...fields,
   text: Schema.optional(Schema.String),
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceTranscribeCancelResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceNarrateResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceNarrateCancelResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-export const VoiceNarrationError = Schema.Struct({ error: Schema.String });
+}));
 export const VoiceTranscriptionDelta = Schema.Struct({
   text: Schema.optional(Schema.NullOr(Schema.String)),
   error: Schema.optional(Schema.NullOr(Schema.String)),
@@ -521,26 +507,26 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
     mcpAppReadResource: (input: { sessionId: string; server: string; uri: string }) =>
       typed("session/mcpApp/readResource", McpAppReadResourceResult, input),
     voiceTranscribeStart: (input: { sessionId: string; language?: string | undefined }) =>
-      typed("voice/transcribeStart", VoiceTranscribeStartResult, {
+      typed("voice/transcribeStart", VoiceResult, {
         sessionId: input.sessionId,
         language: input.language ?? "auto",
       }),
     voiceTranscribeStop: (input: { sessionId: string }) =>
       typed("voice/transcribeStop", VoiceTranscribeStopResult, input),
     voiceTranscribeCancel: (input: { sessionId: string }) =>
-      typed("voice/transcribeCancel", VoiceTranscribeCancelResult, input),
+      typed("voice/transcribeCancel", VoiceResult, input),
     voiceNarrate: (input: {
       sessionId: string;
       assistantText: string;
       userMessage?: string | undefined;
     }) =>
-      typed("voice/narrate", VoiceNarrateResult, {
+      typed("voice/narrate", VoiceResult, {
         sessionId: input.sessionId,
         assistantText: input.assistantText,
         userMessage: input.userMessage ?? "",
       }),
     voiceNarrateCancel: (input: { sessionId: string }) =>
-      typed("voice/narrateCancel", VoiceNarrateCancelResult, input),
+      typed("voice/narrateCancel", VoiceResult, input),
     turnStart: (input: {
       sessionId: string;
       message: ReadonlyArray<unknown>;

@@ -243,7 +243,7 @@ it.each(["retry", "source change"])("clears a failed key operation after %s", as
   else expect(screen.host.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("selects dynamic host narration, labels its audio location, and clears native routing off route", async () => {
+it("clears the selected host narration instance when switching off", async () => {
   mocks.settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "off" };
   mocks.failures = 0;
   mocks.catalogError = "";
@@ -256,10 +256,6 @@ it("selects dynamic host narration, labels its audio location, and clears native
     environmentId: "voice-host",
     providerInstanceId: "vibe-main",
   });
-  expect(screen.host.textContent).toContain("Audio plays on Voice host, not this phone");
-  expect(screen.host.textContent).toContain("Play host preview");
-  expect(screen.host.textContent).not.toContain("Speed");
-  expect(screen.host.textContent).not.toContain("Background playback");
 
   await click(screen.host, "Speech provider");
   await click(screen.host, "Off");

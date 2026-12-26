@@ -1,13 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  readAloudSelectionUnavailable,
+  loadVibeNarrationCatalog,
+  readAloudSelection,
   readAloudCatalogKey,
   vibeNarrationProviders,
 } from "@t3tools/client-runtime/read-aloud";
-import {
-  getSpeechSynthesisModels,
-  getVibeNarrationModels,
-} from "@t3tools/client-runtime/voice-input";
+import { getSpeechSynthesisModels } from "@t3tools/client-runtime/voice-input";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   CloudSpeechSynthesisProvider,
@@ -163,9 +161,7 @@ function Catalog(props: {
     };
     const request =
       provider === "vibe"
-        ? providerInstanceId
-          ? runSpeech(getVibeNarrationModels(connection, providerInstanceId), abort.signal)
-          : Promise.resolve(null)
+        ? loadVibeNarrationCatalog(connection, providerInstanceId, runSpeech, abort.signal)
         : runSpeech(getSpeechSynthesisModels(connection, provider), abort.signal);
     void request.then(finish, () => finish(null));
     return () => abort.abort();
@@ -173,7 +169,8 @@ function Catalog(props: {
   const catalog =
     result?.connection === connection && result.version === version ? result.catalog : undefined;
   const models = catalog?.models ?? [];
-  const current = models.find((item) => item.id === (model || catalog?.defaultModel));
+  const selection = catalog && readAloudSelection(props.settings, catalog);
+  const current = selection?.selected;
   const voices = current?.voices ?? [];
   const status = !connection
     ? m(msg("Not connected"))
@@ -188,7 +185,7 @@ function Catalog(props: {
                   "No speech models are available. Check the provider configuration or refresh the catalog.",
                 ),
               )
-            : readAloudSelectionUnavailable(props.settings, catalog)
+            : selection?.unavailable
               ? m(msg("Choose a new model or voice."))
               : "");
   const pickModel = async () => {

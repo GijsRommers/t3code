@@ -40,6 +40,7 @@ import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   makeEnvironmentHttpApiGroupClient,
   makeEnvironmentHttpApiUrlBuilder,
+  type RemoteEnvironmentRequestError,
 } from "../rpc/http.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
 import { VoiceTranscriptionError } from "./transcription.ts";
@@ -514,6 +515,12 @@ export const getSpeechSynthesisModels = (
     run: ({ client, headers }) => client.synthesisModels({ headers, params: { provider } }),
   });
 
+const mapNarrationError = Effect.mapError((error: RemoteEnvironmentRequestError) =>
+  error._tag === "RemoteEnvironmentAuthFetchError" && isSpeechSynthesisError(error.cause)
+    ? error.cause
+    : error,
+);
+
 /** The selected Vibe instance's configured host-narration models; this is not an MP3 catalog. */
 export const getVibeNarrationModels = (
   prepared: PreparedConnection,
@@ -526,13 +533,7 @@ export const getVibeNarrationModels = (
     path: (urls) => urls.vibeNarrationModels({ params: { providerInstanceId } }),
     run: ({ client, headers }) =>
       client.vibeNarrationModels({ headers, params: { providerInstanceId } }),
-  }).pipe(
-    Effect.mapError((error) =>
-      error._tag === "RemoteEnvironmentAuthFetchError" && isSpeechSynthesisError(error.cause)
-        ? error.cause
-        : error,
-    ),
-  );
+  }).pipe(mapNarrationError);
 
 /** Starts host-side Vibe narration and returns only its lifecycle token, never an audio URL. */
 export const startVibeNarration = (
@@ -548,13 +549,7 @@ export const startVibeNarration = (
     path: (urls) => urls.startVibeNarration({ params: { providerInstanceId } }),
     run: ({ client, headers }) =>
       client.startVibeNarration({ headers, params: { providerInstanceId }, payload }),
-  }).pipe(
-    Effect.mapError((error) =>
-      error._tag === "RemoteEnvironmentAuthFetchError" && isSpeechSynthesisError(error.cause)
-        ? error.cause
-        : error,
-    ),
-  );
+  }).pipe(mapNarrationError);
 
 /** Long-polls host narration after `after`; unknown and expired tokens finish as done. */
 export const getVibeNarrationStatus = (
@@ -581,13 +576,7 @@ export const cancelVibeNarration = (prepared: PreparedConnection, token: string)
     timeoutMs: 10_000,
     path: (urls) => urls.cancelVibeNarration(),
     run: ({ client, headers }) => client.cancelVibeNarration({ headers, payload: { token } }),
-  }).pipe(
-    Effect.mapError((error) =>
-      error._tag === "RemoteEnvironmentAuthFetchError" && isSpeechSynthesisError(error.cause)
-        ? error.cause
-        : error,
-    ),
-  );
+  }).pipe(mapNarrationError);
 
 /** Starts synthesis and resolves, once audio exists, with the URL of its live MP3 stream and its token. */
 export const startSpeechSynthesis = (

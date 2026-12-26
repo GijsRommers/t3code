@@ -262,21 +262,11 @@ export function openProviderSpeechStream(input: {
 }) {
   input.signal.throwIfAborted();
   const socket = (input.createSocket ?? ((url) => new WebSocket(url)))(input.url);
-  let resolveReady!: () => void;
-  let rejectReady!: (error: Error) => void;
-  const ready = new Promise<void>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  let resolveFinal!: (text: string) => void;
-  let rejectFinal!: (error: Error) => void;
-  const final = new Promise<string>((resolve, reject) => {
-    resolveFinal = resolve;
-    rejectFinal = reject;
-  });
+  const ready = Promise.withResolvers<void>();
+  const final = Promise.withResolvers<string>();
   // Failures can precede the controller awaiting either promise.
-  void ready.catch(() => undefined);
-  void final.catch(() => undefined);
+  void ready.promise.catch(() => undefined);
+  void final.promise.catch(() => undefined);
   let closed = false;
   let isReady = false;
   let finishSent = false;
@@ -290,8 +280,8 @@ export function openProviderSpeechStream(input: {
     if (closed) return;
     closed = true;
     cleanup();
-    rejectReady(error);
-    rejectFinal(error);
+    ready.reject(error);
+    final.reject(error);
     socket.close();
     if (notify) input.onError(error);
   };
@@ -325,7 +315,7 @@ export function openProviderSpeechStream(input: {
           isReady = true;
           clearTimeout(timer);
           timer = setTimeout(input.onLimit, PROVIDER_DICTATION_LIMIT_MS);
-          resolveReady();
+          ready.resolve();
           break;
         case "update":
           throw translatableError(msg("Unexpected speech stream response."));
@@ -338,7 +328,7 @@ export function openProviderSpeechStream(input: {
           if (!finishSent) throw translatableError(msg("Unexpected speech stream response."));
           closed = true;
           cleanup();
-          resolveFinal(message.text);
+          final.resolve(message.text);
           socket.close();
           break;
         case "error":
@@ -360,11 +350,11 @@ export function openProviderSpeechStream(input: {
   armTimeout();
   if (input.signal.aborted) abort();
   return {
-    ready,
+    ready: ready.promise,
     finish: () => {
       const pending = (async () => {
-        if (!isReady && !closed) await ready;
-        if (closed) return final;
+        if (!isReady && !closed) await ready.promise;
+        if (closed) return final.promise;
         if (!finishSent) {
           finishSent = true;
           try {
@@ -374,7 +364,7 @@ export function openProviderSpeechStream(input: {
             fail(translatableError(msg("Could not finish live transcription.")));
           }
         }
-        return final;
+        return final.promise;
       })();
       // Stop can fail before the controller reaches its await; keep that rejection handled.
       void pending.catch(() => undefined);

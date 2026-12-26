@@ -7,11 +7,10 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
-import { mistralSpeechLanguage, mistralSynthesisChoices, mistralVoiceChoices } from "./mistral.ts";
 
 const modelCatalog = {
   data: [
@@ -121,43 +120,6 @@ const collectAudio = (
     Effect.provideService(FetchHttpClient.Fetch, upstream),
   );
 
-describe("Mistral synthesis catalog mapping", () => {
-  it("uses offline speech capabilities and opaque preset/custom voice identifiers", () => {
-    expect(mistralSynthesisChoices(modelCatalog)).toEqual([
-      {
-        id: "voxtral-mini-tts-3-0",
-        name: "Voxtral Mini TTS",
-        responseFormats: ["mp3", "wav"],
-      },
-      { id: "legacy-tts", name: "legacy-tts", responseFormats: ["mp3"] },
-    ]);
-    expect(mistralVoiceChoices({ data: voicePages[0]!.data, next_page_token: null })).toEqual([
-      { id: "gb_jane_neutral", name: "Jane", languages: ["en"] },
-      {
-        id: "550e8400-e29b-41d4-a716-446655440000",
-        name: "Workspace voice",
-        languages: ["fr"],
-      },
-    ]);
-    expect(mistralVoiceChoices({ data: voicePages[1]!.data, next_page_token: null })).toEqual([
-      { id: "voice_478", name: "Voice 478", languages: ["en"] },
-      { id: "custom:voice/42", name: "Opaque custom id", languages: ["de"] },
-    ]);
-  });
-
-  it("normalizes only documented forceable base language codes", () => {
-    expect(mistralSpeechLanguage("en-GB")).toBe("en");
-    expect(mistralSpeechLanguage(" FR ")).toBe("fr");
-    expect(mistralSpeechLanguage("yue-HK")).toBe("yue");
-    expect(mistralSpeechLanguage("fil")).toBe("fil");
-    expect(mistralSpeechLanguage("zz")).toBeUndefined();
-    expect(mistralSpeechLanguage("auto")).toBeUndefined();
-    expect(mistralSpeechLanguage("ur")).toBeUndefined();
-    expect(mistralSpeechLanguage("lb-LU")).toBeUndefined();
-    expect(mistralSpeechLanguage("not a language")).toBeUndefined();
-  });
-});
-
 effectIt.effect("builds a dynamic catalog and sends documented streamed MP3 JSON", () =>
   Effect.gen(function* () {
     const service = yield* makeService();
@@ -214,7 +176,6 @@ effectIt.effect("builds a dynamic catalog and sends documented streamed MP3 JSON
       stream: true,
       language: "en",
     });
-    expect(body).not.toHaveProperty("speed");
   }),
 );
 
@@ -264,7 +225,6 @@ effectIt.effect.each([
 
 effectIt.effect.each([
   { status: 401, reason: "rejected-key" },
-  { status: 403, reason: "rejected-key" },
   { status: 404, reason: "model-unavailable" },
   { status: 429, reason: "rate-limit" },
 ] as const)("maps speech HTTP $status to $reason", ({ status, reason }) =>

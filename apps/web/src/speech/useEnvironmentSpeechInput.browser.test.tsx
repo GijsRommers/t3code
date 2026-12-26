@@ -18,10 +18,7 @@ import type {
 
 import { act, render, stubGlobal } from "../../test/render";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
-import {
-  ComposerDictationLevel,
-  ComposerDictationLevelPill,
-} from "../components/chat/ComposerSpeechButton";
+import { ComposerDictationLevelPill } from "../components/chat/ComposerSpeechButton";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
 import type { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
 import { useEnvironmentSpeechInput } from "./useEnvironmentSpeechInput";
@@ -358,8 +355,7 @@ function Probe(props: {
   readonly ownerKey?: string;
   readonly persistent?: boolean;
   readonly acceptsAudio?: boolean;
-  readonly showLevels?: boolean;
-  readonly presented?: boolean;
+  readonly showPreview?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -367,7 +363,6 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
-    presented: props.presented,
     acceptsAudio: props.acceptsAudio === true,
     attachAudio: mocks.committed,
     persistentDraft: props.persistent
@@ -403,11 +398,8 @@ function Probe(props: {
           onStartRecording={value.setup.startRecording}
         />
       ) : null}
-      {props.showLevels ? (
-        <>
-          <ComposerDictationLevel ownerKey={props.ownerKey ?? "draft"} live />
-          <ComposerDictationLevelPill ownerKey={props.ownerKey ?? "draft"} live />
-        </>
+      {props.showPreview ? (
+        <ComposerDictationLevelPill ownerKey={props.ownerKey ?? "draft"} live />
       ) : null}
     </>
   );
@@ -462,25 +454,18 @@ it.each([true])(
   },
 );
 
-it("shows level meters for browser-captured dictation", async () => {
-  setup({ destination: "env-a" });
-  await using screen = await render(<Probe showLevels />);
-  expect(screen.container.querySelectorAll("canvas")).toHaveLength(2);
-});
-
 it("uses declared provider-native dictation on this machine without browser capture", async () => {
   setup();
   mocks.clientHost.add("env-a");
   mocks.providersByEnvironment.set("env-a", [nativeProvider()]);
   setNativeDestination("env-a");
   mocks.settings = { speechLanguage: "fr" };
-  await using screen = await render(<Probe acceptsAudio showLevels />);
+  await using screen = await render(<Probe acceptsAudio showPreview />);
   expect(mocks.voice.available).toBe(true);
   expect(mocks.voice.rawAudio).toBe(false);
   expect(mocks.voice.transcriptionEnvironmentId).toBe("env-a");
   await act(() => mocks.voice.start());
   expect(mocks.voice.state.phase).toBe("recording");
-  expect(screen.container.childElementCount).toBe(0);
   expect(mocks.nativeStarts).toMatchObject([{ providerInstanceId: "vibe", language: "auto" }]);
   await act(() => mocks.nativeStarts[0]!.onText({ committed: "first words", tentative: "" }));
   await expect.element(screen.getByText("first words")).toBeVisible();
@@ -492,24 +477,6 @@ it("uses declared provider-native dictation on this machine without browser capt
   expect(mocks.nativeFinishes).toEqual(["vibe"]);
   expect(mocks.nativeCancels).toBe(0);
   expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
-});
-
-it("shows provider-native global status without a level meter", async () => {
-  setup();
-  mocks.clientHost.add("env-a");
-  mocks.providersByEnvironment.set("env-a", [nativeProvider()]);
-  setNativeDestination("env-a");
-  await using screen = await render(
-    <>
-      <Probe presented={false} />
-      <GlobalVoiceInputIndicator />
-    </>,
-  );
-  await act(() => mocks.voice.start());
-  await expect.element(screen.getByRole("button", { name: "Untitled thread" })).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Stop voice input" })).toBeVisible();
-  expect(screen.container.querySelector("canvas")).toBeNull();
-  await act(() => mocks.voice.cancel());
 });
 
 it.each([

@@ -10,13 +10,7 @@ import {
   SpeechMathRequest,
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
-  VibeNarrationCancelRequest,
-  VibeNarrationRequest,
-  VibeNarrationStatus,
-  VibeNarrationStatusRequest,
-  VibeNarrationStream,
 } from "./readAloud.ts";
-import { ProviderInstanceId } from "./providerInstance.ts";
 import { BrowserLinkTarget } from "./settings.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -88,9 +82,7 @@ import {
   CloudSpeechError,
   CloudSpeechKeys,
   CloudSpeechModelId,
-  MistralTranscriptionModel,
   CloudSpeechModels,
-  MistralSpeechModels,
   CloudSpeechProvider,
   OpenRouterSignIn,
   OpenRouterSignInCode,
@@ -900,43 +892,6 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
-    HttpApiEndpoint.get("vibeNarrationModels", "/api/voice/narration/:providerInstanceId/models", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ providerInstanceId: ProviderInstanceId }),
-      success: SpeechSynthesisCatalog,
-      error: [...EnvironmentScopedOperationErrors, SpeechSynthesisError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("startVibeNarration", "/api/voice/narration/:providerInstanceId/start", {
-      headers: OptionalBearerHeaders,
-      params: Schema.Struct({ providerInstanceId: ProviderInstanceId }),
-      payload: VibeNarrationRequest,
-      success: VibeNarrationStream,
-      error: [
-        ...EnvironmentScopedOperationErrors,
-        EnvironmentRequestInvalidError,
-        SpeechSynthesisError,
-      ],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("vibeNarrationStatus", "/api/voice/narration/status", {
-      headers: OptionalBearerHeaders,
-      payload: VibeNarrationStatusRequest,
-      success: VibeNarrationStatus,
-      error: EnvironmentScopedOperationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    HttpApiEndpoint.post("cancelVibeNarration", "/api/voice/narration/cancel", {
-      headers: OptionalBearerHeaders,
-      payload: VibeNarrationCancelRequest,
-      success: HttpApiSchema.NoContent,
-      error: [...EnvironmentScopedOperationErrors, SpeechSynthesisError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
     // For clients that cannot run Speech Rule Engine, such as React Native.
     HttpApiEndpoint.post("speakMath", "/api/voice/synthesis/math", {
       headers: OptionalBearerHeaders,
@@ -1034,13 +989,6 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
   // OpenRouter's redirect carries no credential; the one-time state of a started sign-in is the proof.
   .add(HttpApiEndpoint.get("openRouterCallback", "/api/voice/cloud/openrouter/callback"))
   .add(
-    HttpApiEndpoint.get("mistralModels", "/api/voice/cloud/mistral/models", {
-      headers: OptionalBearerHeaders,
-      success: MistralSpeechModels,
-      error: [...EnvironmentScopedOperationErrors, CloudSpeechError],
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
     // Public catalog; carries no credential and no audio.
     HttpApiEndpoint.get("cloudModels", "/api/voice/cloud/openrouter/models", {
       headers: OptionalBearerHeaders,
@@ -1052,9 +1000,7 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     HttpApiEndpoint.post("transcribeCloud", "/api/voice/cloud/:provider/transcribe", {
       headers: OptionalBearerHeaders,
       params: Schema.Struct({ provider: CloudSpeechProvider }),
-      query: Schema.Struct({
-        model: Schema.optionalKey(Schema.Union([CloudSpeechModelId, MistralTranscriptionModel])),
-      }),
+      query: Schema.Struct({ model: Schema.optionalKey(CloudSpeechModelId) }),
       payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       success: EnvironmentSpeechTranscriptionResult,
       error: [

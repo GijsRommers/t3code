@@ -195,7 +195,6 @@ internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "slider.horizontal.3" to "ic_pierre_sliders",
   "smallcircle.filled.circle" to "ic_pierre_issue",
   "sparkles" to "ic_pierre_sparkles",
-  "speaker.wave.2" to "ic_pierre_speaker_wave",
   "square" to "ic_pierre_squircle",
   "square.3.layers.3d" to "ic_pierre_layers",
   "square.and.arrow.up" to "ic_pierre_share",

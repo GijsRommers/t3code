@@ -1,7 +1,6 @@
 import {
   appleSystemSpeechRate,
   createEnvironmentReadAloud,
-  createEnvironmentVibeNarration,
   createReadAloudController,
   createSystemSpeech,
   type SpeechPlayback,
@@ -122,10 +121,6 @@ const connection = (environmentId: EnvironmentId) =>
     appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
   );
 const environmentReadAloud = createEnvironmentReadAloud({ connection, run: runSpeech });
-const environmentVibeNarration = createEnvironmentVibeNarration({
-  connection,
-  run: runSpeech,
-});
 
 export const warmReadAloud = environmentReadAloud.warm;
 
@@ -163,8 +158,6 @@ export const readAloudController = createReadAloudController(
         voice: voices.some((voice) => voice.identifier === settings.voice) ? settings.voice : "",
       });
     }
-    if (settings.provider === "vibe")
-      return environmentVibeNarration.start(text, settings, signal, from);
     const speech = await environmentReadAloud.start(text, settings, signal, from);
     const rate = speech.rate(settings.speed);
     // AVPlayer needs a finite file to play at a rate other than 1×.

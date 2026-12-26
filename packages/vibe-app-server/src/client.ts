@@ -26,18 +26,6 @@ const TokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(Schema.Number),
 });
 
-// Vibe 3.2.9 ProtocolModel wire format. Goal state alone does not establish turn ownership.
-const GoalModelCost = Schema.Struct({
-  model: Schema.String,
-  amountUsd: Schema.NullOr(Schema.Number),
-});
-
-const GoalCost = Schema.Struct({
-  amountUsd: Schema.Number,
-  isPartial: Schema.Boolean,
-  models: Schema.Array(GoalModelCost),
-});
-
 export const PublicGoal = Schema.Struct({
   goalId: Schema.String,
   revision: Schema.Number,
@@ -51,36 +39,15 @@ export const PublicGoal = Schema.Struct({
     "budget_limited",
     "usage_limited",
   ]),
-  statusReason: Schema.optional(
-    Schema.NullOr(
-      Schema.Literals([
-        "user",
-        "interrupted",
-        "suspended",
-        "model",
-        "no_progress",
-        "tool_failures",
-        "turn_failed",
-      ]),
-    ),
-  ),
   tokenBudget: Schema.optional(Schema.NullOr(Schema.Number)),
   tokensUsed: Schema.Number,
   timeUsedSeconds: Schema.Number,
-  createdAt: Schema.Number,
-  updatedAt: Schema.Number,
-  cost: Schema.optional(Schema.NullOr(GoalCost)),
-  costBudgetUsd: Schema.optional(Schema.NullOr(Schema.Number)),
-  reachedBudget: Schema.optional(Schema.NullOr(Schema.Literals(["token", "cost"]))),
 });
 export type PublicGoal = typeof PublicGoal.Type;
 
 const PublicSession = Schema.Struct({
   id: Schema.String,
-  rootSessionId: Schema.optional(Schema.NullOr(Schema.String)),
-  parentSessionId: Schema.optional(Schema.NullOr(Schema.String)),
   title: Schema.optional(Schema.NullOr(Schema.String)),
-  status: Schema.optional(Schema.Unknown),
   createdAt: Schema.optional(Schema.Number),
   updatedAt: Schema.optional(Schema.Number),
   cwd: Schema.optional(Schema.NullOr(Schema.String)),
@@ -188,50 +155,11 @@ const ConfigModelEntry = Schema.Struct({
 export const ConfigView = Schema.Struct({
   defaultModelAlias: Schema.optional(Schema.String),
   models: Schema.optional(Schema.Array(ConfigModelEntry)),
-  ttsModels: Schema.optional(Schema.Array(Schema.String)),
-  narratorEnabled: Schema.optional(Schema.Boolean),
-  speech: Schema.optional(
-    Schema.Struct({
-      model: Schema.Struct({
-        name: Schema.String,
-        voice: Schema.String,
-        responseFormat: Schema.String,
-      }),
-      provider: Schema.Struct({
-        apiBase: Schema.String,
-        apiKeyEnvVar: Schema.String,
-        client: Schema.String,
-      }),
-    }),
-  ),
 });
 const ConfigReadResult = Schema.Struct({ config: ConfigView });
 export type ConfigView = typeof ConfigView.Type;
 
 export const ConfigEffective = Schema.Struct({
-  active_tts_model: Schema.optionalKey(Schema.String),
-  tts_models: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        provider: Schema.String,
-        alias: Schema.String,
-        voice: Schema.String,
-        response_format: Schema.String,
-      }),
-    ),
-  ),
-  tts_providers: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        api_base: Schema.String,
-        api_key_env_var: Schema.String,
-        client: Schema.String,
-      }),
-    ),
-  ),
-  narrator_enabled: Schema.optionalKey(Schema.Boolean),
   mcp_servers: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -255,8 +183,6 @@ const ConfigWriteResult = Schema.Struct({
   rejected: Schema.optionalKey(Schema.Boolean),
   reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
   failures: Schema.optionalKey(Schema.Array(Schema.String)),
-  shadowed: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-  runtime: Schema.optionalKey(Schema.Unknown),
 });
 export type ConfigWriteResult = typeof ConfigWriteResult.Type;
 
@@ -288,7 +214,6 @@ const SuggestPromptResult = Schema.Struct({
 const SessionCompactResult = Schema.Struct({
   summary: Schema.String,
   state: PublicSessionState,
-  sessionLog: Schema.optional(Schema.Unknown),
 });
 
 const GoalGetResult = Schema.Struct({
@@ -305,34 +230,6 @@ const McpAppCallToolResult = Schema.Struct({
   }),
 });
 const McpAppReadResourceResult = Schema.Struct({ contents: Schema.Array(Schema.Unknown) });
-const VoiceTranscribeStartResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceTranscribeStopResult = Schema.Struct({
-  ok: Schema.Boolean,
-  text: Schema.optional(Schema.String),
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceTranscribeCancelResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceNarrateResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-const VoiceNarrateCancelResult = Schema.Struct({
-  ok: Schema.Boolean,
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-export const VoiceNarrationError = Schema.Struct({ error: Schema.String });
-export const VoiceTranscriptionDelta = Schema.Struct({
-  text: Schema.optional(Schema.NullOr(Schema.String)),
-  error: Schema.optional(Schema.NullOr(Schema.String)),
-});
-export type VoiceTranscriptionDelta = typeof VoiceTranscriptionDelta.Type;
-
 export const McpState = Schema.Struct({
   sources: Schema.Array(
     Schema.Struct({
@@ -520,27 +417,6 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       ),
     mcpAppReadResource: (input: { sessionId: string; server: string; uri: string }) =>
       typed("session/mcpApp/readResource", McpAppReadResourceResult, input),
-    voiceTranscribeStart: (input: { sessionId: string; language?: string | undefined }) =>
-      typed("voice/transcribeStart", VoiceTranscribeStartResult, {
-        sessionId: input.sessionId,
-        language: input.language ?? "auto",
-      }),
-    voiceTranscribeStop: (input: { sessionId: string }) =>
-      typed("voice/transcribeStop", VoiceTranscribeStopResult, input),
-    voiceTranscribeCancel: (input: { sessionId: string }) =>
-      typed("voice/transcribeCancel", VoiceTranscribeCancelResult, input),
-    voiceNarrate: (input: {
-      sessionId: string;
-      assistantText: string;
-      userMessage?: string | undefined;
-    }) =>
-      typed("voice/narrate", VoiceNarrateResult, {
-        sessionId: input.sessionId,
-        assistantText: input.assistantText,
-        userMessage: input.userMessage ?? "",
-      }),
-    voiceNarrateCancel: (input: { sessionId: string }) =>
-      typed("voice/narrateCancel", VoiceNarrateCancelResult, input),
     turnStart: (input: {
       sessionId: string;
       message: ReadonlyArray<unknown>;

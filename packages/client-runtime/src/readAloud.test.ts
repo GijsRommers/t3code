@@ -1,25 +1,17 @@
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { readAloudTapAtShown } from "@t3tools/shared/read-aloud";
-import * as Effect from "effect/Effect";
 import {
   appleSystemSpeechRate,
-  createEnvironmentReadAloud,
-  createEnvironmentVibeNarration,
   createReadAloudController,
   createReadAloudWarmup,
   createTimedWords,
   isAppleWebKit,
   readAloudButtonAction,
-  readAloudProviderCapabilities,
-  type RunEnvironmentSpeech,
   type SpeechPlayback,
   type SpokenWord,
 } from "./readAloud.ts";
-import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";
-import * as RpcHttp from "./rpc/http.ts";
 
 function deferred<A>() {
   let resolve: (value: A) => void = () => {};
@@ -28,47 +20,6 @@ function deferred<A>() {
   });
   return { promise, resolve };
 }
-
-const narrationTarget = new PrimaryConnectionTarget({
-  environmentId: "narration-environment" as never,
-  label: "Narration",
-  httpBaseUrl: "https://narration.example.test",
-  wsBaseUrl: "wss://narration.example.test",
-});
-const narrationConnection: PreparedConnection = {
-  environmentId: narrationTarget.environmentId,
-  label: narrationTarget.label,
-  httpBaseUrl: narrationTarget.httpBaseUrl,
-  socketUrl: narrationTarget.wsBaseUrl,
-  httpAuthorization: null,
-  target: narrationTarget,
-};
-const narrationProviderId = ProviderInstanceId.make("vibe-main");
-const narrationSettings = {
-  ...DEFAULT_READ_ALOUD_SETTINGS,
-  provider: "vibe" as const,
-  environmentId: narrationTarget.environmentId,
-  providerInstanceId: narrationProviderId,
-};
-const narrationCatalog = {
-  defaultModel: "alias",
-  apiKeyProvider: null,
-  supportsModelSelection: true,
-  supportsVoiceSelection: false,
-  speedAppliedByProvider: false,
-  audioLocation: "environment",
-  providerInstanceId: narrationProviderId,
-  supportsSpeed: false,
-  supportsLanguage: false,
-  models: [{ id: "alias", name: "Alias", voices: ["configured-voice"] }],
-};
-const narrationRun =
-  (fetchFn: typeof fetch): RunEnvironmentSpeech =>
-  (effect, signal) =>
-    // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- This adapts the Promise-based production playback signature to a mocked HTTP layer.
-    Effect.runPromise(effect.pipe(Effect.provide(RpcHttp.layerRemoteHttpClient(fetchFn))), {
-      signal,
-    });
 
 it("stops obsolete requests before they can play and owns only the newest message", async () => {
   const old = deferred<SpeechPlayback>();
@@ -810,216 +761,6 @@ it("keeps reading for the reply's host when a reading jumps to another place", a
   await playing();
   expect(spoken).toEqual(["Intro.\nOpen C:\\work\\a.ts:3 now.", "Open C:\\work\\a.ts:3 now."]);
   controller.stop();
-});
-
-it("keeps Vibe narration out of the MP3 route and exposes only honest host-audio capabilities", async () => {
-  const run = vi.fn();
-  const cloud = createEnvironmentReadAloud({
-    connection: () => narrationConnection,
-    run: run as unknown as RunEnvironmentSpeech,
-  });
-  const abort = new AbortController();
-  await expect(cloud.start("Hello", narrationSettings, abort.signal, undefined)).rejects.toThrow(
-    "Vibe narration plays on its host and has no client audio stream.",
-  );
-  expect(run).not.toHaveBeenCalled();
-  expect(readAloudProviderCapabilities("vibe")).toEqual({
-    audioLocation: "environment",
-    pause: false,
-    seek: false,
-    speed: false,
-    wordHighlighting: false,
-    levels: false,
-    backgroundPlayback: false,
-  });
-  expect(readAloudProviderCapabilities("mistral")).toMatchObject({
-    audioLocation: "client",
-    pause: true,
-    seek: true,
-    speed: true,
-    wordHighlighting: true,
-  });
-});
-
-it("follows native narration revisions to done without creating an audio player", async () => {
-  const calls: Array<{ path: string; body: unknown }> = [];
-  const fetchFn: typeof fetch = async (input, init) => {
-    const request = new Request(input, init);
-    const path = new URL(request.url).pathname;
-    const body = request.method === "POST" ? await request.json() : null;
-    calls.push({ path, body });
-    if (path.endsWith("/models")) return Response.json(narrationCatalog);
-    if (path.endsWith("/start")) return Response.json({ token: "narration-token" });
-    const after = (body as { after: number }).after;
-    return Response.json(
-      after === 0 ? { state: "active", revision: 1 } : { state: "done", revision: after + 1 },
-    );
-  };
-  const native = createEnvironmentVibeNarration({
-    connection: () => narrationConnection,
-    run: narrationRun(fetchFn),
-  });
-  const playback = await native.start(
-    "Hello",
-    narrationSettings,
-    new AbortController().signal,
-    undefined,
-  );
-  await playback.play();
-  await playback.finished;
-  playback.stop();
-
-  expect(playback).not.toHaveProperty("url");
-  expect(playback).not.toHaveProperty("words");
-  expect(playback).not.toHaveProperty("seek");
-  expect(playback).not.toHaveProperty("setSpeed");
-  expect(playback).not.toHaveProperty("levels");
-  expect(calls).toEqual([
-    { path: "/api/voice/narration/vibe-main/models", body: null },
-    {
-      path: "/api/voice/narration/vibe-main/start",
-      body: { text: "Hello", model: "alias", voice: "configured-voice" },
-    },
-    {
-      path: "/api/voice/narration/status",
-      body: { token: "narration-token", after: 0 },
-    },
-    {
-      path: "/api/voice/narration/status",
-      body: { token: "narration-token", after: 1 },
-    },
-  ]);
-});
-
-it("cancels active host narration when playback stops", async () => {
-  const cancelled = deferred<void>();
-  const polling = deferred<void>();
-  const statusBodies: unknown[] = [];
-  const fetchFn: typeof fetch = async (input, init) => {
-    const request = new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (path.endsWith("/models")) return Response.json(narrationCatalog);
-    if (path.endsWith("/start")) return Response.json({ token: "narration-token" });
-    if (path.endsWith("/cancel")) {
-      cancelled.resolve();
-      return new Response(null, { status: 204 });
-    }
-    const body = await request.json();
-    statusBodies.push(body);
-    if ((body as { after: number }).after === 0)
-      return Response.json({ state: "active", revision: 1 });
-    polling.resolve();
-    return new Promise<Response>((_, reject) => {
-      const abort = () => reject(new DOMException("Aborted", "AbortError"));
-      if (request.signal.aborted) abort();
-      else request.signal.addEventListener("abort", abort, { once: true });
-    });
-  };
-  const native = createEnvironmentVibeNarration({
-    connection: () => narrationConnection,
-    run: narrationRun(fetchFn),
-  });
-  const playback = await native.start(
-    "Hello",
-    narrationSettings,
-    new AbortController().signal,
-    undefined,
-  );
-  await polling.promise;
-  playback.stop();
-  await playback.finished;
-  await cancelled.promise;
-  expect(statusBodies).toEqual([
-    { token: "narration-token", after: 0 },
-    { token: "narration-token", after: 1 },
-  ]);
-});
-
-it("cancels the host even when stopped before the start token arrives", async () => {
-  const started = deferred<void>();
-  const response = deferred<Response>();
-  const cancelled = deferred<unknown>();
-  const native = createEnvironmentVibeNarration({
-    connection: () => narrationConnection,
-    run: narrationRun(async (input, init) => {
-      const request = new Request(input, init);
-      const path = new URL(request.url).pathname;
-      if (path.endsWith("/models")) return Response.json(narrationCatalog);
-      if (path.endsWith("/start")) {
-        started.resolve();
-        return response.promise;
-      }
-      if (!path.endsWith("/cancel")) throw new Error("Unexpected request");
-      cancelled.resolve(await request.json());
-      return new Response(null, { status: 204 });
-    }),
-  });
-  const owner = new AbortController();
-  const playback = native.start("Hello", narrationSettings, owner.signal, undefined);
-  await started.promise;
-  owner.abort();
-  response.resolve(Response.json({ token: "late-token" }));
-  await (
-    await playback
-  ).finished;
-  expect(await cancelled.promise).toEqual({ token: "late-token" });
-});
-
-it("rejects native playback with the server's safe error and requires a provider instance", async () => {
-  const fetchFn: typeof fetch = async (input, init) => {
-    const request = new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (path.endsWith("/models")) return Response.json(narrationCatalog);
-    if (path.endsWith("/start")) return Response.json({ token: "narration-token" });
-    return Response.json({ state: "error", revision: 1, error: "Safe narration error" });
-  };
-  const native = createEnvironmentVibeNarration({
-    connection: () => narrationConnection,
-    run: narrationRun(fetchFn),
-  });
-  const playback = await native.start(
-    "Hello",
-    narrationSettings,
-    new AbortController().signal,
-    undefined,
-  );
-  await expect(playback.finished).rejects.toThrow("Safe narration error");
-
-  const run = vi.fn();
-  const missing = createEnvironmentVibeNarration({
-    connection: () => narrationConnection,
-    run: run as unknown as RunEnvironmentSpeech,
-  });
-  await expect(
-    missing.start(
-      "Hello",
-      { ...narrationSettings, providerInstanceId: null },
-      new AbortController().signal,
-      undefined,
-    ),
-  ).rejects.toThrow("Choose a Vibe provider in Settings → Voice → Read aloud.");
-  expect(run).not.toHaveBeenCalled();
-});
-
-it("does not pause, seek, jump, or change speed during native host narration", async () => {
-  const finished = deferred<void>();
-  const pause = vi.fn();
-  const controller = createReadAloudController(async () => ({
-    play: async () => {},
-    pause,
-    stop: () => finished.resolve(),
-    finished: finished.promise,
-  }));
-  const run = controller.start("native", "Hello", narrationSettings);
-  await vi.waitFor(() => expect(controller.getSnapshot().status).toBe("playing"));
-  controller.pause();
-  expect(controller.getSnapshot().status).toBe("playing");
-  expect(pause).not.toHaveBeenCalled();
-  expect(controller.seek("native", 0)).toBeNull();
-  expect(controller.jump("native", 0)).toBeNull();
-  expect(controller.setSpeed(1.5)).toBeNull();
-  controller.stop();
-  await run;
 });
 
 it("scales Apple system speech rates above 1x and detects Apple WebKit user agents", () => {

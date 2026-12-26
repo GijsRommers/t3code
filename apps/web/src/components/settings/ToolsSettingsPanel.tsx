@@ -15,7 +15,7 @@ import { T3_TOOLS_TITLE, alwaysAllowedCount } from "@t3tools/client-runtime/stat
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { writeAgentMcpServerOff } from "@t3tools/client-runtime/state/server";
-import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
+import { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { BuildingIcon, CheckIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
@@ -56,7 +56,6 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import {
   agentMcpServerList,
   ALL_AGENTS,
-  canTurnAgentMcpServerOff,
   classifyMcpServerGroup,
   configOf,
   formatAgentSourcesCompact,
@@ -1068,8 +1067,7 @@ function AgentMcpServerRows({
       description={
         <T>
           Servers from your agents' own configs. Adding one copies it to T3 Code without changing
-          their files. Turning one off stops Claude, Codex and Mistral Vibe from loading it in T3
-          Code. Other agents still do.
+          their files.
         </T>
       }
       headerAction={filter}
@@ -1230,7 +1228,9 @@ function AgentMcpServerRows({
               </div>
 
               <div className="col-start-2 row-span-3 row-start-1 flex items-center justify-end gap-1.5 @min-[42rem]/tools-table:col-start-4 @min-[42rem]/tools-table:row-span-1">
-                {!off && canTurnAgentMcpServerOff(ownSettings, server)
+                {!off &&
+                !isT3McpServer(ownSettings, server.name) &&
+                server.sources.some(({ driver }) => driver === "vibe")
                   ? agentSwitch(server.name, false)
                   : null}
                 {off ? (

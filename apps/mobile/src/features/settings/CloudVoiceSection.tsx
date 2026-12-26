@@ -1,7 +1,7 @@
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
-import { mistralModelChoices, setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
+import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { VoiceStatusRow } from "./VoiceModelSection";
 import { CatalogPicker } from "./CatalogPicker";
@@ -46,7 +46,6 @@ import {
   cloudVoiceConnectionAtom,
   cloudVoiceKeysAtom,
   cloudVoiceModelsAtom,
-  mistralVoiceModelsAtom,
   runSpeech,
 } from "../voice-input/voiceDestination";
 
@@ -162,14 +161,6 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     provider: CloudSpeechProvider;
     enable: boolean;
   } | null>(null);
-  const mistralAtom = mistralVoiceModelsAtom(active?.provider === "mistral" ? id : null);
-  const mistralResult = useAtomValue(mistralAtom);
-  const reloadMistral = useAtomRefresh(mistralAtom);
-  const mistral = mistralModelChoices(
-    AsyncResult.getOrElse(mistralResult, () => null),
-    active?.provider === "mistral" ? active.model : undefined,
-  );
-  const loadingMistral = mistralResult._tag === "Initial";
   const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
@@ -313,45 +304,6 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
               );
             })}
           </ListSection>
-          {active?.provider === "mistral" && (
-            <ListSection
-              title={gt`Model`}
-              problem={
-                !loadingMistral && mistral.unavailable
-                  ? mistral.unavailable +
-                    " · " +
-                    gt({ context: "model cannot be used" })`Unavailable`
-                  : undefined
-              }
-            >
-              {loadingMistral ||
-              AsyncResult.isFailure(mistralResult) ||
-              mistral.models.length === 0 ? (
-                <ListActionRow
-                  label={
-                    loadingMistral
-                      ? gt`Loading transcription models…`
-                      : mistral.models.length === 0
-                        ? gt`No models available`
-                        : gt`Could not load models · Retry`
-                  }
-                  disabled={loadingMistral || saving}
-                  onPress={reloadMistral}
-                />
-              ) : null}
-              {!loadingMistral &&
-                mistral.models.map((item, index) => (
-                  <ListChoiceRow
-                    key={item.id}
-                    label={item.name}
-                    separated={index > 0 || AsyncResult.isFailure(mistralResult)}
-                    disabled={saving}
-                    selected={item.id === mistral.selected}
-                    onPress={() => enable(() => chooseVoiceDestination(id, "mistral", item.id))}
-                  />
-                ))}
-            </ListSection>
-          )}
           {active?.provider === "openrouter" &&
             (catalog ? (
               <ModelPicker

@@ -7,10 +7,8 @@ import {
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
 import {
-  cloudVoiceDestination,
   getCloudSpeechKeys,
   getCloudSpeechModels,
-  getMistralSpeechModels,
   setCloudSpeechKey,
 } from "@t3tools/client-runtime/voice-input";
 import {
@@ -86,15 +84,14 @@ export function useCloudRead<A, E>(
 const isApiKey = Schema.is(CloudSpeechApiKey);
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 
+/** Chooses the OpenRouter model dictation transcribes with. */
 function ModelPicker({
-  provider,
   models,
   value,
   onChange,
   disabled,
   current,
 }: {
-  provider: "mistral" | "openrouter";
   models: ReadonlyArray<CloudSpeechModel>;
   value: string;
   onChange: (next: string) => void;
@@ -109,24 +106,15 @@ function ModelPicker({
     <div className="grid gap-1">
       <CatalogCombobox
         items={models}
-        showIds={provider !== "mistral"}
         value={value}
         onChange={onChange}
         disabled={disabled}
         id="voice-cloud-model"
-        label={
-          provider === "openrouter"
-            ? gt`OpenRouter model`
-            : gt({ context: "speech-to-text model setting" })`Model`
-        }
+        label={gt`OpenRouter model`}
         placeholder={gt`Search transcription models`}
         empty={<T>No transcription model matches.</T>}
       />
-      {delisted && provider === "mistral" ? (
-        <p role="alert" className="text-sm text-destructive">
-          {current?.replace(/^realtime:/, "")} · {gt`Unavailable`}
-        </p>
-      ) : delisted ? (
+      {delisted ? (
         <p className="text-sm text-destructive" role="alert">
           <T>
             OpenRouter no longer lists <Var>{current}</Var>. Dictation stays off until you choose
@@ -134,34 +122,27 @@ function ModelPicker({
           </T>
         </p>
       ) : selected ? (
-        <p className="truncate text-xs text-muted-foreground">
-          {selected.id.replace(/^realtime:/, "")}
-        </p>
+        <p className="truncate text-xs text-muted-foreground">{selected.id}</p>
       ) : null}
     </div>
   );
 }
 
-export function CloudDictationModel({
-  provider,
+/** The OpenRouter model dictation uses, chosen once OpenRouter is set up on the environment. */
+export function OpenRouterDictationModel({
   environmentId,
   model,
 }: {
-  provider: "mistral" | "openrouter";
   environmentId: EnvironmentPresentation["environmentId"];
   model: string;
 }) {
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
   const canUse = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const [models, reload] = useCloudRead(
-    canUse ? prepared : null,
-    provider === "mistral" ? getMistralSpeechModels : getCloudSpeechModels,
-  );
+  const [models, reload] = useCloudRead(canUse ? prepared : null, getCloudSpeechModels);
   const listed = AsyncResult.isSuccess(models) ? (models.value?.models ?? null) : null;
   if (listed)
     return (
       <ModelPicker
-        provider={provider}
         models={listed}
         value={model}
         current={model}
@@ -170,7 +151,7 @@ export function CloudDictationModel({
           if (next && next !== model)
             chooseAudioDestination({
               kind: "cloud",
-              provider,
+              provider: "openrouter",
               environmentId,
               model: next,
             });
@@ -214,10 +195,7 @@ export function CloudVoiceConfiguration({
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
   const currentModel =
-    active &&
-    grant?.destination.kind === "cloud" &&
-    grant.destination.provider === provider &&
-    "model" in grant.destination
+    active && grant?.destination.kind === "cloud" && grant.destination.provider === "openrouter"
       ? grant.destination.model
       : undefined;
   const [remove, setRemove] = useState(false);
@@ -257,11 +235,14 @@ export function CloudVoiceConfiguration({
   const keyReady = draft.trim() ? credential !== undefined : Boolean(saved);
   // The model is chosen in voice settings once OpenRouter is set up; it starts at the default.
   const destination = (): CloudDestination =>
-    cloudVoiceDestination(
-      id,
-      provider,
-      currentModel ?? (routed ? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL : undefined),
-    )!;
+    routed
+      ? {
+          kind: "cloud",
+          provider: "openrouter",
+          environmentId: id,
+          model: currentModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
+        }
+      : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
   const enable = () => chooseAudioDestination(destination());
   const canSubmit = routed ? keyReady && (!active || keyChanged) : credential !== undefined;
 

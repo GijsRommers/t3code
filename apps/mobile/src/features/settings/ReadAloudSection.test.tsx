@@ -19,37 +19,18 @@ const mocks = vi.hoisted(() => ({
   catalogError: "",
   connection: { environmentId: "voice-host" },
   playback: { id: null, status: "idle" },
-  providers: new Map([
-    [
-      "voice-host",
-      [
-        {
-          instanceId: "vibe-main",
-          driver: "vibe",
-          displayName: "Vibe Mac",
-          enabled: true,
-          installed: true,
-          supportsVoiceNarration: true,
-        },
-      ],
-    ],
-  ]),
 }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: unknown) =>
-    atom === "providers" ? mocks.providers : AsyncResult.success({ readAloud: mocks.settings }),
+  useAtomValue: () => AsyncResult.success({ readAloud: mocks.settings }),
 }));
 // Its provider logo loads Expo's image module, which this test environment does not run.
 vi.mock("./OpenRouterSignIn", () => ({ OpenRouterSignIn: () => null }));
 vi.mock("../../state/preferences", () => ({
-  mobilePreferencesAtom: "preferences",
+  mobilePreferencesAtom: {},
   saveMobilePreferences: {},
-}));
-vi.mock("../../state/presentation", () => ({
-  environmentPresentations: { providersByEnvironmentAtom: "providers" },
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => async (patch: { readAloud: ReadAloudSettings }) => {
@@ -93,31 +74,11 @@ vi.mock("../../components/ui/AppText", () => ({
   }) => <p role={accessibilityRole}>{children}</p>,
 }));
 vi.mock("../../components/ui/ListSection", () => ({
-  ListSection: (props: { children?: ReactNode; footer?: ReactNode }) => (
-    <section>
-      {props.children}
-      {props.footer ? <small>{props.footer}</small> : null}
-    </section>
-  ),
+  ListSection: (props: { children?: ReactNode }) => <section>{props.children}</section>,
 }));
 vi.mock("../../components/ui/ListActionRow", () => ({
-  ListActionRow: ({
-    label,
-    detail,
-    disabled,
-    onPress,
-  }: {
-    label: string;
-    detail?: ReactNode;
-    disabled?: boolean;
-    onPress(): void;
-  }) => (
-    <div>
-      <button disabled={disabled} onClick={onPress}>
-        {label}
-      </button>
-      {detail ? <span>{detail}</span> : null}
-    </div>
+  ListActionRow: ({ label, onPress }: { label: string; onPress(): void }) => (
+    <button onClick={onPress}>{label}</button>
   ),
 }));
 vi.mock("../../components/ui/ListChoiceRow", () => ({
@@ -125,9 +86,7 @@ vi.mock("../../components/ui/ListChoiceRow", () => ({
     <button onClick={onPress}>{label}</button>
   ),
 }));
-vi.mock("../../components/ui/ListToggleRow", () => ({
-  ListToggleRow: ({ label }: { label: string }) => <label>{label}</label>,
-}));
+vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
@@ -151,7 +110,6 @@ vi.mock("../read-aloud/playback", () => ({
 }));
 vi.mock("@t3tools/client-runtime/voice-input", () => ({
   getSpeechSynthesisModels: () => "catalog",
-  getVibeNarrationModels: () => "narration-catalog",
   getCloudSpeechKeys: () => "keys",
   setCloudSpeechKey: () => "key",
 }));
@@ -166,16 +124,6 @@ vi.mock("../voice-input/voiceDestination", () => ({
         ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
         apiKeyProvider: "xai",
         error: mocks.catalogError,
-      };
-    if (operation === "narration-catalog")
-      return {
-        ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
-        defaultModel: "alias",
-        supportsModelSelection: true,
-        audioLocation: "environment",
-        supportsSpeed: false,
-        supportsLanguage: false,
-        models: [{ id: "alias", name: "Configured alias", voices: ["voice"] }],
       };
     if (operation === "keys") return { openai: false, xai: true, elevenlabs: true };
     if (mocks.pendingKey) return mocks.pendingKey;
@@ -241,29 +189,6 @@ it.each(["retry", "source change"])("clears a failed key operation after %s", as
   if (action === "retry")
     expect(screen.host.querySelector('[role="alert"]')?.textContent).toBe("Later catalog error");
   else expect(screen.host.querySelector('[role="alert"]')).toBeNull();
-});
-
-it("selects dynamic host narration, labels its audio location, and clears native routing off route", async () => {
-  mocks.settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "off" };
-  mocks.failures = 0;
-  mocks.catalogError = "";
-  await using screen = await mount();
-  await click(screen.host, "Speech provider");
-  await click(screen.host, "Vibe Mac");
-
-  expect(mocks.settings).toMatchObject({
-    provider: "vibe",
-    environmentId: "voice-host",
-    providerInstanceId: "vibe-main",
-  });
-  expect(screen.host.textContent).toContain("Audio plays on Voice host, not this phone");
-  expect(screen.host.textContent).toContain("Play host preview");
-  expect(screen.host.textContent).not.toContain("Speed");
-  expect(screen.host.textContent).not.toContain("Background playback");
-
-  await click(screen.host, "Speech provider");
-  await click(screen.host, "Off");
-  expect(mocks.settings).toMatchObject({ provider: "off", providerInstanceId: null });
 });
 
 it.each(["save", "remove"])(

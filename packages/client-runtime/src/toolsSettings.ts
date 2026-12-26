@@ -431,23 +431,6 @@ export function isAgentMcpServerInT3(
   );
 }
 
-/**
- * Whether T3 can keep agents from loading their own copy. Only Claude, Codex, Copilot and Vibe
- * sessions apply the switch, and Codex splits config keys on every dot, so it can't name a server with one.
- */
-export const canTurnAgentMcpServerOff = (
-  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides">,
-  { name, sources }: AgentMcpServer,
-): boolean =>
-  !isT3McpServer(settings, name) &&
-  sources.some(
-    ({ driver }) =>
-      driver === "claudeAgent" ||
-      driver === "githubCopilot" ||
-      driver === "vibe" ||
-      (driver === "codex" && !name.includes(".")),
-  );
-
 /** Whether the user picks which command servers start with every session. Without the gateway all do. */
 export const canSetMcpStartup = (policy: ManagedPolicySummary | undefined) =>
   policy?.limits?.mcpGateway !== false && !isManagedSettingPath(policy, "eagerMcpServers");

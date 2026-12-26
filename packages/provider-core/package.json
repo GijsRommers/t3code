@@ -23,7 +23,6 @@
     "./server/maintenanceResolver": "./src/server/maintenanceResolver.ts",
     "./server/managedProvider": "./src/server/managedProvider.ts",
     "./server/McpProviderSessions": "./src/server/McpProviderSessions.ts",
-    "./server/mcpOAuthCallback": "./src/server/mcpOAuthCallback.ts",
     "./server/mcpSession": "./src/server/mcpSession.ts",
     "./server/mcpToolPresentation": "./src/server/mcpToolPresentation.ts",
     "./server/ModelCatalog": "./src/server/ModelCatalog.ts",
@@ -52,9 +51,7 @@
     "./server/textGenerationUtils": "./src/server/textGenerationUtils.ts",
     "./server/threadTitleContext": "./src/server/threadTitleContext.ts",
     "./server/usage": "./src/server/usage.ts",
-    "./server/usageLimits": "./src/server/usageLimits.ts",
-    "./server/voiceTranscription": "./src/server/voiceTranscription.ts",
-    "./server/voiceNarration": "./src/server/voiceNarration.ts"
+    "./server/usageLimits": "./src/server/usageLimits.ts"
   },
   "dependencies": {
     "@t3tools/contracts": "workspace:*",

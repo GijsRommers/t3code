@@ -151,7 +151,6 @@ import pierre_sidebar_left from "./pierre-android/sidebar_left.svg";
 import pierre_sidebar_right from "./pierre-android/sidebar_right.svg";
 import pierre_sliders from "./pierre-android/sliders.svg";
 import pierre_sparkles from "./pierre-android/sparkles.svg";
-import pierre_speaker_wave from "./pierre-android/speaker_wave.svg";
 import pierre_squircle from "./pierre-android/squircle.svg";
 import pierre_squircle_arrow_down from "./pierre-android/squircle_arrow_down.svg";
 import pierre_squircle_arrow_up from "./pierre-android/squircle_arrow_up.svg";
@@ -377,7 +376,6 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "slider.horizontal.3": pierre_sliders,
   "smallcircle.filled.circle": pierre_issue,
   sparkles: pierre_sparkles,
-  "speaker.wave.2": pierre_speaker_wave,
   square: pierre_squircle,
   "square.3.layers.3d": pierre_layers,
   "square.and.arrow.up": pierre_share,

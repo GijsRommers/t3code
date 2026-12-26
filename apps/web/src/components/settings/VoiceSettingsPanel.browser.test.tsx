@@ -5,7 +5,6 @@ import {
   type PreparedConnection,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentSpeechModel, EnvironmentSpeechStatus } from "@t3tools/contracts/speech";
 import { useState } from "react";
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
@@ -717,36 +716,4 @@ it("keeps Refresh microphones live while a project is selected", async () => {
   const refresh = screen.getByRole("button", { name: "Refresh microphones" });
   await expect.element(refresh).toBeInTheDocument();
   expect(refresh.element().closest("[inert]")).toBeNull();
-});
-
-it("marks controls unavailable when provider-native dictation cannot honor them", async () => {
-  const target = new PrimaryConnectionTarget({
-    environmentId: EnvironmentId.make("voice-native"),
-    label: "This Mac",
-    httpBaseUrl: window.location.origin,
-    wsBaseUrl: "ws://localhost",
-  });
-  using _destination = vi.mocked(useVoiceTranscriptionDestination).mockReturnValue({
-    environmentId: target.environmentId,
-    providerInstanceId: ProviderInstanceId.make("vibe"),
-    label: "Vibe via This Mac",
-    grantId: "native-test",
-    prepared: null,
-  });
-  await using screen = await render(
-    <SettingsScopeProvider search={{}} onChange={() => {}}>
-      <VoiceSettingsPanel />
-    </SettingsScopeProvider>,
-  );
-  await expect.element(screen.getByRole("switch", { name: "Raw audio" })).toBeDisabled();
-  await expect
-    .element(screen.getByText(/native dictation does not accept custom hints/))
-    .toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
-  await expect.element(screen.getByRole("button", { name: "Refresh microphones" })).toBeDisabled();
-  expect(screen.getByText("Test microphone", { exact: true }).query()).toBeNull();
-  await expect.element(screen.getByRole("switch", { name: "Silence filtering" })).toBeDisabled();
-  await expect.element(screen.getByRole("switch", { name: "Remove filler words" })).toBeDisabled();
-  await expect.element(screen.getByText(/uses this computer’s default microphone/)).toBeVisible();
-  await expect.element(screen.getByText(/does not expose a device picker/)).toBeVisible();
 });

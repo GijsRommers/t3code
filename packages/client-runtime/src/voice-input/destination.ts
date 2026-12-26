@@ -1,55 +1,5 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
-import {
-  type CloudSpeechProvider,
-  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
-  MISTRAL_TRANSCRIPTION_MODELS,
-  type MistralSpeechModels,
-  isMistralTranscriptionModel,
-} from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
-
-type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
-
-export function cloudVoiceDestination(
-  environmentId: EnvironmentId,
-  provider: CloudSpeechProvider,
-  model?: string,
-): CloudDestination | null {
-  if (provider === "openrouter")
-    return model ? { kind: "cloud", environmentId, provider, model } : null;
-  if (provider === "mistral") {
-    const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
-    return isMistralTranscriptionModel(selected)
-      ? { kind: "cloud", environmentId, provider, model: selected }
-      : null;
-  }
-  return { kind: "cloud", environmentId, provider };
-}
-
-export function mistralRealtimeModel(model: string | undefined) {
-  return model?.startsWith("realtime:") ? model.slice("realtime:".length) : undefined;
-}
-
-export function mistralModelChoices(
-  catalog: MistralSpeechModels | null | undefined,
-  model?: string,
-) {
-  const selected = model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
-  const models = catalog?.models ?? MISTRAL_TRANSCRIPTION_MODELS;
-  const unavailable = !models.some((entry) => entry.id === selected);
-  return {
-    selected,
-    models,
-    unavailable: unavailable ? (mistralRealtimeModel(selected) ?? selected) : null,
-  };
-}
-
-export function cloudVoiceModel(cloud: CloudDestination | undefined) {
-  if (cloud?.provider === "mistral") return cloud.model ?? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL;
-  return cloud?.provider === "openrouter" ? cloud.model : undefined;
-}
 
 /** Where this device's microphone audio may go: the consent grant every web client stores. */
 export const VOICE_AUDIO_GRANT_STORAGE_KEY = "t3code:voice-audio-grant:v1";
@@ -58,17 +8,9 @@ export const VOICE_AUDIO_GRANT_STORAGE_KEY = "t3code:voice-audio-grant:v1";
 export const voiceAudioGrantSavedKey = (id: string) =>
   `${VOICE_AUDIO_GRANT_STORAGE_KEY}:saved:${id}`;
 
-/** A provider-host microphone on this client’s machine; offered only by local web/desktop clients. */
-export const ProviderAudioDestination = Schema.Struct({
-  kind: Schema.Literal("provider"),
-  environmentId: EnvironmentId,
-  providerInstanceId: ProviderInstanceId,
-});
-
-// Device-local destinations stay out of the mobile/shared destination contract.
+// "device" is Apple Speech in the macOS desktop app. Audio stays on this device, so it stays out of the shared contract.
 export const AudioDestination = Schema.Union([
   VoiceTranscriptionDestination,
-  ProviderAudioDestination,
   Schema.Struct({ kind: Schema.Literal("device") }),
 ]);
 export type AudioDestination = typeof AudioDestination.Type;

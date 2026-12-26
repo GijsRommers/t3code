@@ -205,17 +205,6 @@ it("keeps local as the default and never reuses consent for an offline or resele
       "/api/voice/cloud/xai/transcribe",
       "/api/voice/cloud/xai/transcribe",
     ]);
-    for (const model of [undefined, "voxtral-mini-transcribe-3-0"]) {
-      chooseVoiceDestination(host, "mistral", model);
-      mocks.fetch
-        .mockResolvedValueOnce(Response.json({ openai: true, xai: true, mistral: true }))
-        .mockResolvedValueOnce(Response.json({ text: "dictated" }));
-      const prepared = await appAtomRegistry.get(voiceRouteAtom)!.transcriber!.prepare(options);
-      await prepared.transcribe("file:///voice.m4a", options);
-      const url = new URL(String(mocks.fetch.mock.lastCall![0]));
-      expect(url.pathname).toBe("/api/voice/cloud/mistral/transcribe");
-      expect(url.searchParams.get("model")).toBe(model ?? "voxtral-small-transcribe-3-1");
-    }
     // OpenRouter without a model is no destination; with one, the exact id travels with the audio.
     chooseVoiceDestination(host, "openrouter");
     expect(appAtomRegistry.get(voiceRouteAtom)).toBeNull();

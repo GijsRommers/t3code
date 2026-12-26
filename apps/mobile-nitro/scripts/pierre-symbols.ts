@@ -166,7 +166,6 @@ const SYMBOLS: Record<string, string> = {
   magnifyingglass: "IconMagnifyingGlass",
   mic: "IconMic",
   "mic.slash": "IconMicSlash",
-  "speaker.wave.2": "IconSpeakerWave",
   minus: "IconMinus",
   "minus.circle": "IconCircleMinus",
   "minus.magnifyingglass": "IconMagnifyingGlassMinus",

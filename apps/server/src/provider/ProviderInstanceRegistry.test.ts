@@ -324,7 +324,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("tells clients which instances can investigate a checkout or record dictation", () =>
+  it.effect("tells clients which instances can investigate a checkout", () =>
     Effect.gen(function* () {
       const reader = ProviderInstanceId.make("reader");
       const writer = ProviderInstanceId.make("writer");
@@ -333,10 +333,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         driverKind: ProviderDriverKind.make("writerOnly"),
         create: (input) =>
           CodexDriver.create(input).pipe(
-            Effect.map(({ investigatesCheckout: _, ...instance }) => ({
-              ...instance,
-              voiceTranscription: { start: () => Effect.die("unused in this test") },
-            })),
+            Effect.map(({ investigatesCheckout: _, ...instance }) => instance),
           ),
       };
       const { registry } = yield* makeProviderInstanceRegistry({
@@ -345,77 +342,15 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           [reader]: { driver: CodexDriver.driverKind, enabled: false, config: makeCodexConfig({}) },
           [writer]: {
             driver: writerDriver.driverKind,
-            enabled: true,
-            config: makeCodexConfig({ enabled: true }),
+            enabled: false,
+            config: makeCodexConfig({}),
           },
         },
       });
       const readerSnapshot = yield* (yield* registry.getInstance(reader))!.snapshot.getSnapshot;
-      const writerInstance = yield* registry.getInstance(writer);
-      expect(writerInstance?.enabled).toBe(true);
-      expect(writerInstance?.voiceTranscription).toBeDefined();
-      const writerSnapshot = yield* writerInstance!.snapshot.getSnapshot;
+      const writerSnapshot = yield* (yield* registry.getInstance(writer))!.snapshot.getSnapshot;
       expect(readerSnapshot.investigatesCheckout).toBe(true);
       expect(writerSnapshot.investigatesCheckout).toBe(false);
-      expect(readerSnapshot.supportsVoiceTranscription).toBeUndefined();
-      expect(writerSnapshot.supportsVoiceTranscription).toBe(true);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("advertises host narration only for the verified public protocol version", () =>
-    Effect.gen(function* () {
-      const current = ProviderInstanceId.make("narration-current");
-      const old = ProviderInstanceId.make("narration-old");
-      const unknown = ProviderInstanceId.make("narration-unknown");
-      const driver: typeof CodexDriver = {
-        ...CodexDriver,
-        create: (input) =>
-          CodexDriver.create(input).pipe(
-            Effect.map((instance) => {
-              const version =
-                input.instanceId === current ? "3.2.9" : input.instanceId === old ? "3.2.8" : null;
-              return {
-                ...instance,
-                voiceNarration: {
-                  minimumVersion: "3.2.9",
-                  catalog: () => Effect.die("unused in this test"),
-                  start: () => Effect.die("unused in this test"),
-                },
-                snapshot: {
-                  ...instance.snapshot,
-                  getSnapshot: Effect.map(instance.snapshot.getSnapshot, (snapshot) => ({
-                    ...snapshot,
-                    version,
-                  })),
-                },
-              };
-            }),
-          ),
-      };
-      const { registry } = yield* makeProviderInstanceRegistry({
-        drivers: [driver],
-        configMap: Object.fromEntries(
-          [current, old, unknown].map((instanceId) => [
-            instanceId,
-            {
-              driver: driver.driverKind,
-              enabled: true,
-              config: makeCodexConfig({ enabled: true }),
-            },
-          ]),
-        ),
-      });
-      expect(yield* (yield* registry.getInstance(current))!.snapshot.getSnapshot).toMatchObject({
-        supportsVoiceNarration: true,
-        version: "3.2.9",
-      });
-      expect(
-        (yield* (yield* registry.getInstance(old))!.snapshot.getSnapshot).supportsVoiceNarration,
-      ).toBeUndefined();
-      expect(
-        (yield* (yield* registry.getInstance(unknown))!.snapshot.getSnapshot)
-          .supportsVoiceNarration,
-      ).toBeUndefined();
     }).pipe(Effect.provide(layerTest)),
   );
 

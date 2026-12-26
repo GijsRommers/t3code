@@ -1,45 +1,28 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
-import { openMistralStream } from "./mistral.ts";
-import { expect, vi } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
-import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { SpeechStreamEvent, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
-import type {
-  ProviderVoiceTranscriptionEvent,
-  ProviderVoiceTranscriptionStream,
-} from "@t3tools/provider-core/server/voiceTranscription";
 import type { SpeechService, SpeechStream } from "./SpeechService.ts";
-import {
-  isLocalProviderDictationRequest,
-  runSpeechSocket,
-  type ProviderSpeechStarter,
-} from "./stream.ts";
+import { runSpeechSocket } from "./stream.ts";
 import type * as NetAddress from "effect/net/NetAddress";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechStreamEvent));
 
-function client(
-  url: string,
-  wire: { audioEncoding?: "pcm16"; partialText?: boolean } = {},
-  command?: Record<string, unknown>,
-) {
+function client(url: string, wire: { audioEncoding?: "pcm16"; partialText?: boolean } = {}) {
   const socket = new WebSocket(url);
   socket.addEventListener("open", () =>
     socket.send(
-      JSON.stringify(
-        command ?? { type: "start", options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, ...wire },
-      ),
+      JSON.stringify({ type: "start", options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, ...wire }),
     ),
   );
   const events: SpeechStreamEvent[] = [];
@@ -67,7 +50,6 @@ function client(
 const withServer = Effect.fn("test.speech.withServer")(function* (
   startStream: SpeechService["Service"]["startStream"],
   run: (url: string) => Promise<void>,
-  options: Parameters<typeof runSpeechSocket>[2] = {},
 ) {
   const routes = HttpRouter.add(
     "GET",
@@ -75,7 +57,7 @@ const withServer = Effect.fn("test.speech.withServer")(function* (
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const socket = yield* request.upgrade;
-      yield* runSpeechSocket(socket, { startStream }, options).pipe(Effect.scoped);
+      yield* runSpeechSocket(socket, { startStream }).pipe(Effect.scoped);
       return HttpServerResponse.empty();
     }),
   );
@@ -150,70 +132,6 @@ it.live("acknowledges binary audio and returns the finalized transcript over a r
       } finally {
         connection.socket.close();
       }
-    },
-  ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
-});
-
-it.live("bridges the Mistral handshake, PCM frames, live text and final transcript", () => {
-  const upstream = Promise.withResolvers<EventTarget>();
-  const sent = vi.fn<(frame: string) => void>();
-  const closed = Promise.withResolvers<void>();
-  const connect = (url: string, headers: Record<string, string>) => {
-    expect(url).toBe("wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=live-test");
-    expect(headers.Authorization).toBe("Bearer test-key");
-    const peer = Object.assign(new EventTarget(), {
-      readyState: 1,
-      bufferedAmount: 0,
-      send: sent,
-      close: () => closed.resolve(),
-    });
-    upstream.resolve(peer);
-    return peer;
-  };
-  return withServer(
-    () => Effect.die("unexpected local transcription"),
-    async (url) => {
-      const connection = client(
-        url,
-        {},
-        {
-          type: "mistralStart",
-          model: "live-test",
-          options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-          partialText: true,
-        },
-      );
-      try {
-        const peer = await upstream.promise;
-        const receive = (type: string, text?: string) =>
-          peer.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, text }) }));
-        sent.mockImplementationOnce(() => receive("session.updated"));
-        receive("session.created");
-        expect(await connection.next()).toEqual({ type: "ready" });
-        expect(JSON.parse(sent.mock.calls[0]![0])).toMatchObject({
-          type: "session.update",
-          session: { audio_format: { encoding: "pcm_s16le", sample_rate: 16000 } },
-        });
-        connection.socket.send(Uint8Array.of(1, 2, 3, 4));
-        expect(await connection.next()).toMatchObject({ type: "update", revision: 1 });
-        expect(JSON.parse(sent.mock.calls[1]![0])).toEqual({
-          type: "input_audio.append",
-          audio: "AQIDBA==",
-        });
-        receive("transcription.text.delta", "hello");
-        expect(await connection.next()).toEqual({ type: "providerDelta", text: "hello" });
-        sent.mockImplementationOnce(() => receive("transcription.done", "Hello world."));
-        connection.socket.send(JSON.stringify({ type: "finish" }));
-        expect(await connection.next()).toEqual({ type: "finished", text: "Hello world." });
-        expect(JSON.parse(sent.mock.calls[2]![0])).toEqual({ type: "input_audio.end" });
-        await closed.promise;
-      } finally {
-        connection.socket.close();
-      }
-    },
-    {
-      startMistral: (model, options, partialText) =>
-        openMistralStream("test-key", model, options, partialText, connect),
     },
   ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
 });
@@ -345,107 +263,3 @@ it.effect("releases the stream when the engine never answers a frame", () =>
     expect(yield* Deferred.isDone(released)).toBe(true);
   }),
 );
-
-it.effect("releases native capture when a client never sends Stop", () =>
-  Effect.gen(function* () {
-    const released = yield* Deferred.make<void>();
-    const frames = yield* Queue.unbounded<string>();
-    yield* Queue.offer(
-      frames,
-      JSON.stringify({ type: "providerStart", providerInstanceId: "vibe", language: "auto" }),
-    );
-    const socket = Socket.make({
-      reader: Effect.succeed({
-        pull: Queue.take(frames).pipe(Effect.map((frame) => [frame] as const)),
-        upgrade: () => Effect.void,
-      }),
-      writer: Effect.succeed({ write: () => Effect.void, writeAll: () => Effect.void }),
-    });
-    yield* runSpeechSocket(
-      socket,
-      { startStream: () => Effect.die("unexpected local stream") },
-      {
-        startProviderStream: () =>
-          Effect.acquireRelease(Effect.succeed({ events: Stream.never, stop: Effect.never }), () =>
-            Deferred.succeed(released, undefined),
-          ),
-      },
-    ).pipe(Effect.scoped, Effect.forkChild);
-    yield* TestClock.adjust("5 minutes");
-    expect(yield* Deferred.isDone(released)).toBe(false);
-    yield* TestClock.adjust("15 seconds");
-    expect(yield* Deferred.isDone(released)).toBe(true);
-  }),
-);
-
-it.live("orders provider-native deltas through stop and releases their scope", () =>
-  Effect.gen(function* () {
-    const events = yield* Queue.unbounded<ProviderVoiceTranscriptionEvent>();
-    const released = Promise.withResolvers<void>();
-    let received: { providerInstanceId: string; language: string } | undefined;
-    const providerStream: ProviderVoiceTranscriptionStream = {
-      events: Stream.fromQueue(events),
-      stop: Queue.offer(events, { type: "delta", text: " world" }).pipe(
-        Effect.andThen(Queue.offer(events, { type: "finished", text: "hello world" })),
-        Effect.asVoid,
-      ),
-    };
-    const startProviderStream: ProviderSpeechStarter = (input) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          received = input;
-          return providerStream;
-        }),
-        () => Effect.sync(() => released.resolve()),
-      );
-    yield* withServer(
-      () => Effect.die("unexpected local transcription"),
-      async (url) => {
-        const connection = client(
-          url,
-          {},
-          { type: "providerStart", providerInstanceId: "vibe", language: "en" },
-        );
-        try {
-          expect(await connection.next()).toEqual({ type: "ready" });
-          Queue.offerUnsafe(events, { type: "delta", text: "hello" });
-          expect(await connection.next()).toEqual({
-            type: "providerDelta",
-            text: "hello",
-          });
-          connection.socket.send(JSON.stringify({ type: "providerFinish" }));
-          expect(await connection.next()).toEqual({
-            type: "providerDelta",
-            text: " world",
-          });
-          expect(await connection.next()).toEqual({
-            type: "finished",
-            text: "hello world",
-          });
-          await released.promise;
-          expect(received).toEqual({ providerInstanceId: "vibe", language: "en" });
-        } finally {
-          connection.socket.close();
-        }
-      },
-      { startProviderStream },
-    ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
-  }),
-);
-
-it("allows native capture only for a direct loopback client", () => {
-  const request = (
-    remoteAddress: string | undefined,
-    headers: Record<string, string> = {},
-  ): HttpServerRequest.HttpServerRequest =>
-    ({ source: { remoteAddress }, headers }) as unknown as HttpServerRequest.HttpServerRequest;
-  expect(isLocalProviderDictationRequest(request("127.0.0.1"))).toBe(true);
-  expect(isLocalProviderDictationRequest(request("::1"))).toBe(true);
-  expect(isLocalProviderDictationRequest(request("::ffff:127.0.0.1"))).toBe(true);
-  expect(isLocalProviderDictationRequest(request("192.168.1.20"))).toBe(false);
-  expect(isLocalProviderDictationRequest(request(undefined))).toBe(false);
-  expect(
-    isLocalProviderDictationRequest(request("127.0.0.1", { "x-forwarded-for": "192.168.1.20" })),
-  ).toBe(false);
-  expect(isLocalProviderDictationRequest(request("127.0.0.1", { "cf-ray": "proxy" }))).toBe(false);
-});

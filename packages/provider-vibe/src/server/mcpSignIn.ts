@@ -3,10 +3,6 @@ import type { ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas"
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
-import {
-  type PendingMcpSignIn,
-  relayMcpOAuthCallback,
-} from "@t3tools/provider-core/server/mcpOAuthCallback";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { McpState, type VibeAppServerClient } from "@t3tools/vibe-app-server/client";
@@ -18,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
+import { type PendingMcpSignIn, relayMcpOAuthCallback } from "./mcpOAuthCallback.ts";
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 import { vibeMcpServerName } from "./sessionTools.ts";
@@ -283,7 +280,6 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
     if (login?.page === undefined || login.sessionId !== sessionId)
       return yield* fail(`Start the sign-in to ${server} again.`);
     const succeeded = yield* relayMcpOAuthCallback({
-      agent: "Vibe",
       server,
       callbackUrl,
       signIn: { ...login.page, succeeded: login.succeeded },

@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -23,7 +22,6 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { VoiceShortcutMode } from "@t3tools/contracts/settings";
 import {
   CLOUD_SPEECH_LABELS,
-  DEFAULT_MISTRAL_TRANSCRIPTION_MODEL,
   CloudSpeechProvider,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
@@ -38,7 +36,7 @@ import * as Option from "effect/Option";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
 import {
-  cloudSpeechLanguagesFor,
+  cloudSpeechLanguages,
   chooseSetupSpeechModel,
   recommendSpeechModels,
   speechModelDownloadPercent,
@@ -97,9 +95,6 @@ import {
   useEnvironments,
 } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
-import { isClientHostEnvironment } from "../../state/clientHostEnvironment";
-import { hostEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { environmentPresentations } from "../../state/presentation";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import {
   useEnvironmentSpeechInput,
@@ -107,7 +102,6 @@ import {
   useVoiceTranscriptionDestination,
 } from "../../speech/useEnvironmentSpeechInput";
 import { ComposerSpeechControls } from "../chat/ComposerSpeechButton";
-import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { SpeechProviderIcon as CloudSpeechLogo } from "./SpeechProviderIcon";
 import { TraitsPicker } from "../chat/TraitsPicker";
@@ -130,7 +124,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
-import { CloudVoiceConfiguration, CloudDictationModel } from "./CloudVoiceConfiguration";
+import { CloudVoiceConfiguration, OpenRouterDictationModel } from "./CloudVoiceConfiguration";
 import {
   ModelBenchmarks,
   orderSpeechLanguages,
@@ -1470,18 +1464,14 @@ export function VoiceSettingsPanel() {
     environmentId: EnvironmentId;
   } | null>(null);
   const { environments } = useEnvironments();
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
-  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const [microphones, setMicrophones] = useState<BrowserMicrophone[]>([]);
   // Before the first mic press picks it, the same-machine environment is what dictation will use.
   const localDefaultPrepared = Option.getOrNull(
     usePreparedConnection(destination.localDefaultEnvironmentId ?? null),
   );
-  const prepared =
-    destination.cloudProvider || destination.providerInstanceId
-      ? null
-      : (destination.prepared ?? localDefaultPrepared);
+  const prepared = destination.cloudProvider
+    ? null
+    : (destination.prepared ?? localDefaultPrepared);
   const catalog = useVoiceModels(prepared);
 
   const microphoneRefreshId = useRef(0);
@@ -1533,39 +1523,15 @@ export function VoiceSettingsPanel() {
       })),
     }));
   const cloudChoices = cloudGroups.flatMap((group) => group.choices);
-  const providerGroups = environments.flatMap((environment) => {
-    const presentation = presentations.get(environment.environmentId);
-    const local = isClientHostEnvironment(
-      environment.environmentId,
-      hostEnvironmentId,
-      presentation?.entry.target ?? null,
-      typeof window !== "undefined" && window.desktopBridge !== undefined,
-    );
-    if (!local) return [];
-    const choices = (providersByEnvironment.get(environment.environmentId) ?? [])
-      .filter(
-        (provider) =>
-          provider.enabled && provider.installed && provider.supportsVoiceTranscription === true,
-      )
-      .map((provider) => ({
-        environment,
-        provider,
-        value: JSON.stringify(["provider", environment.environmentId, provider.instanceId]),
-      }));
-    return choices.length > 0 ? [{ environment, choices }] : [];
-  });
-  const providerChoices = providerGroups.flatMap((group) => group.choices);
   const destinationValue = destination.device
     ? DEVICE
     : destination.cloudProvider
       ? JSON.stringify(["cloud", destination.environmentId, destination.cloudProvider])
-      : destination.providerInstanceId && destination.environmentId
-        ? JSON.stringify(["provider", destination.environmentId, destination.providerInstanceId])
-        : destination.environmentId
-          ? JSON.stringify(["environment", destination.environmentId])
-          : destination.offerFirstRunSetup
-            ? UNSET
-            : OFF;
+      : destination.environmentId
+        ? JSON.stringify(["environment", destination.environmentId])
+        : destination.offerFirstRunSetup
+          ? UNSET
+          : OFF;
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
@@ -1573,15 +1539,8 @@ export function VoiceSettingsPanel() {
   const chosenEnvironment = environments.find(
     (environment) => environment.environmentId === destination.environmentId,
   );
-  const chosenNativeProvider =
-    destination.providerInstanceId && destination.environmentId
-      ? providersByEnvironment
-          .get(destination.environmentId)
-          ?.find((provider) => provider.instanceId === destination.providerInstanceId)
-      : undefined;
   const chosenUnsupported =
     !destination.cloudProvider &&
-    !destination.providerInstanceId &&
     chosenEnvironment?.serverConfig != null &&
     chosenEnvironment.serverConfig.environment.capabilities.voiceTranscription !== true;
   const localDefaultEnvironment = environments.find(
@@ -1656,16 +1615,6 @@ export function VoiceSettingsPanel() {
                     });
                     return;
                   }
-                  const native = providerChoices.find((choice) => choice.value === value);
-                  if (native) {
-                    setPendingCloud(null);
-                    chooseAudioDestination({
-                      kind: "provider",
-                      environmentId: native.environment.environmentId,
-                      providerInstanceId: native.provider.instanceId,
-                    });
-                    return;
-                  }
                   setPendingCloud(null);
                   const chosen = environmentChoices.find((choice) => choice.value === value);
                   if (value === OFF) chooseAudioDestination(null);
@@ -1688,16 +1637,6 @@ export function VoiceSettingsPanel() {
                         <LaptopIcon aria-hidden className="size-4" />
                       ) : destination.cloudProvider ? (
                         <CloudSpeechLogo provider={destination.cloudProvider} />
-                      ) : chosenNativeProvider ? (
-                        <ProviderInstanceIcon
-                          driverKind={chosenNativeProvider.driver}
-                          displayName={
-                            chosenNativeProvider.displayName ?? chosenNativeProvider.driver
-                          }
-                          iconClassName="size-4"
-                        />
-                      ) : destination.providerInstanceId ? (
-                        <AudioLinesIcon aria-hidden className="size-4" />
                       ) : destination.environmentId ||
                         (destinationValue === UNSET && localDefaultEnvironment) ? (
                         <MonitorIcon aria-hidden className="size-4" />
@@ -1710,15 +1649,6 @@ export function VoiceSettingsPanel() {
                         ) : destination.cloudProvider ? (
                           <T>
                             <Var>{CLOUD_SPEECH_LABELS[destination.cloudProvider]}</Var>
-                            <span className="text-muted-foreground">
-                              {" "}
-                              via{" "}
-                              <Var>{chosenEnvironment?.label ?? gt`unavailable environment`}</Var>
-                            </span>
-                          </T>
-                        ) : destination.providerInstanceId ? (
-                          <T>
-                            <Var>{chosenNativeProvider?.displayName ?? "Provider"}</Var>
                             <span className="text-muted-foreground">
                               {" "}
                               via{" "}
@@ -1758,31 +1688,6 @@ export function VoiceSettingsPanel() {
                       </SelectItem>
                     </SelectGroup>
                   )}
-                  {providerGroups.map(({ environment, choices }) => (
-                    <SelectGroup key={`provider-${environment.environmentId}`}>
-                      <SelectGroupLabel>
-                        <T>
-                          On this computer via <Var>{environment.label}</Var>
-                        </T>
-                      </SelectGroupLabel>
-                      {choices.map(({ value, provider }) => (
-                        <SelectItem
-                          key={value}
-                          value={value}
-                          aria-label={gt`${{ provider: provider.displayName ?? "Provider" }} via ${{ environment: environment.label }}`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <ProviderInstanceIcon
-                              driverKind={provider.driver}
-                              displayName={provider.displayName ?? provider.driver}
-                              iconClassName="size-4"
-                            />
-                            {provider.displayName ?? <T>Provider</T>}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
                   {environmentChoices.length > 0 && (
                     <SelectGroup>
                       <SelectGroupLabel>
@@ -1822,13 +1727,9 @@ export function VoiceSettingsPanel() {
                   {destination.environmentId &&
                   (!chosenEnvironment ||
                     (destination.cloudProvider &&
-                      !cloudChoices.some((option) => option.value === destinationValue)) ||
-                    (destination.providerInstanceId &&
-                      !providerChoices.some((option) => option.value === destinationValue))) ? (
+                      !cloudChoices.some((option) => option.value === destinationValue))) ? (
                     <SelectItem value={destinationValue}>
-                      {destination.providerInstanceId
-                        ? gt`Chosen provider (unavailable)`
-                        : gt`Chosen environment (unavailable)`}
+                      <T>Chosen environment (unavailable)</T>
                     </SelectItem>
                   ) : null}
                 </SelectPopup>
@@ -1870,33 +1771,21 @@ export function VoiceSettingsPanel() {
             close={() => setPendingCloud(null)}
           />
         )}
-        {(destination.cloudProvider === "mistral" || destination.cloudProvider === "openrouter") &&
-          destination.environmentId && (
-            <SettingsRow
-              title={gt({ context: "speech-to-text model setting" })`Model`}
-              devicePreference
-              description={
-                destination.cloudProvider === "openrouter"
-                  ? gt`The OpenRouter model that transcribes your dictation.`
-                  : null
-              }
-              control={
-                <div className="w-64 max-w-full">
-                  <CloudDictationModel
-                    key={destination.cloudProvider}
-                    provider={destination.cloudProvider}
-                    environmentId={destination.environmentId}
-                    model={
-                      destination.cloudModel ??
-                      (destination.cloudProvider === "mistral"
-                        ? DEFAULT_MISTRAL_TRANSCRIPTION_MODEL
-                        : DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL)
-                    }
-                  />
-                </div>
-              }
-            />
-          )}
+        {destination.cloudProvider === "openrouter" && destination.environmentId && (
+          <SettingsRow
+            title={gt({ context: "speech-to-text model setting" })`Model`}
+            devicePreference
+            description={gt`The OpenRouter model that transcribes your dictation.`}
+            control={
+              <div className="w-64 max-w-full">
+                <OpenRouterDictationModel
+                  environmentId={destination.environmentId}
+                  model={destination.cloudModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL}
+                />
+              </div>
+            }
+          />
+        )}
         {prepared ? (
           <SpeechModelSummaryRow
             prepared={prepared}
@@ -1904,10 +1793,7 @@ export function VoiceSettingsPanel() {
             catalog={catalog}
           />
         ) : null}
-        {!destination.cloudProvider &&
-        !destination.providerInstanceId &&
-        !destination.device &&
-        catalog.loading ? (
+        {!destination.cloudProvider && !destination.device && catalog.loading ? (
           <SettingsRow
             title={gt`Language`}
             description={gt`Checking which languages the model supports…`}
@@ -1941,7 +1827,7 @@ export function VoiceSettingsPanel() {
                   destination.device
                     ? { languages: appleSpeechLanguages, supportsLanguageDetection: true }
                     : destination.cloudProvider
-                      ? cloudSpeechLanguagesFor(destination.cloudProvider)
+                      ? cloudSpeechLanguages
                       : model
                 }
               />
@@ -1952,11 +1838,7 @@ export function VoiceSettingsPanel() {
           {...setting("speech-dictionary")}
           title={gt`Your dictionary`}
           devicePreference
-          description={
-            destination.providerInstanceId
-              ? gt`Saved for other destinations. ${{ provider: chosenNativeProvider?.displayName ?? "Provider" }} native dictation does not accept custom hints.`
-              : gt`Names and terms to spell your way, saved on this device.`
-          }
+          description={gt`Names and terms to spell your way, saved on this device.`}
         >
           <div className="mt-3 pb-2">
             <DeviceEditorLock>
@@ -1984,16 +1866,11 @@ export function VoiceSettingsPanel() {
         <SettingsRow
           {...setting("voice-raw-audio")}
           devicePreference
-          description={
-            destination.providerInstanceId
-              ? gt`Not available with provider-native dictation because no recording file is returned.`
-              : gt`Attach a recording instead of transcribing it when the model supports audio.`
-          }
+          description={gt`Attach a recording instead of transcribing it when the model supports audio.`}
           control={
             <Switch
               aria-label={gt`Raw audio`}
-              disabled={destination.providerInstanceId !== undefined}
-              checked={destination.providerInstanceId ? false : rawAudio === true}
+              checked={rawAudio === true}
               onCheckedChange={setRawAudio}
             />
           }
@@ -2003,11 +1880,7 @@ export function VoiceSettingsPanel() {
             <SettingsRow
               {...setting("voice-microphone")}
               title={gt`Microphone`}
-              description={
-                destination.providerInstanceId
-                  ? gt`${{ provider: chosenNativeProvider?.displayName ?? "Provider" }} uses this computer’s default microphone.`
-                  : gt`Voice input uses the first connected microphone in this list.`
-              }
+              description={gt`Voice input uses the first connected microphone in this list.`}
               control={
                 <SharedTooltipTrigger
                   render={
@@ -2016,7 +1889,6 @@ export function VoiceSettingsPanel() {
                       variant="outline"
                       size="icon-sm"
                       aria-label={gt`Refresh microphones`}
-                      disabled={destination.providerInstanceId !== undefined}
                       onClick={() => void refreshMicrophones()}
                     >
                       <RefreshCwIcon />
@@ -2031,26 +1903,16 @@ export function VoiceSettingsPanel() {
               }
             >
               <div className="mt-3 pb-2">
-                {destination.providerInstanceId ? (
-                  <p className="text-xs text-muted-foreground">
-                    <T>
-                      The provider controls microphone capture and does not expose a device picker.
-                    </T>
-                  </p>
-                ) : (
-                  <DeviceEditorLock>
-                    <MicrophoneOrderList order={order} devices={microphones} />
-                  </DeviceEditorLock>
-                )}
+                <DeviceEditorLock>
+                  <MicrophoneOrderList order={order} devices={microphones} />
+                </DeviceEditorLock>
               </div>
             </SettingsRow>
-            {destination.providerInstanceId ? null : (
-              <MicrophoneTest
-                key={selectedMicrophone}
-                microphoneId={selectedMicrophone}
-                onMicrophoneAccess={() => void refreshMicrophones()}
-              />
-            )}
+            <MicrophoneTest
+              key={selectedMicrophone}
+              microphoneId={selectedMicrophone}
+              onMicrophoneAccess={() => void refreshMicrophones()}
+            />
             <SettingsRow
               {...setting("dictation-shortcut-mode")}
               title={gt`Dictation shortcut`}
@@ -2110,20 +1972,14 @@ export function VoiceSettingsPanel() {
               description={
                 destination.device
                   ? gt`Apple Speech handles silence itself.`
-                  : destination.providerInstanceId
-                    ? gt`${{ provider: chosenNativeProvider?.displayName ?? "Provider" }} handles silence itself.`
-                    : destination.cloudProvider === "openai"
-                      ? gt`OpenAI handles silence itself.`
-                      : gt`Skip silence and background noise before transcribing.`
+                  : destination.cloudProvider === "openai"
+                    ? gt`OpenAI handles silence itself.`
+                    : gt`Skip silence and background noise before transcribing.`
               }
               control={
                 <Switch
                   aria-label={gt`Silence filtering`}
-                  disabled={
-                    destination.device ||
-                    destination.providerInstanceId !== undefined ||
-                    destination.cloudProvider === "openai"
-                  }
+                  disabled={destination.device || destination.cloudProvider === "openai"}
                   checked={settings.speechSilenceFiltering}
                   onCheckedChange={(checked) =>
                     void updateClientSettings({ speechSilenceFiltering: checked })
@@ -2138,14 +1994,12 @@ export function VoiceSettingsPanel() {
               description={
                 destination.device
                   ? gt`Not available with Apple Speech.`
-                  : destination.providerInstanceId
-                    ? gt`Not available with ${{ provider: chosenNativeProvider?.displayName ?? "Provider" }} native dictation.`
-                    : gt`Drop “um” and “uh” from transcripts.`
+                  : gt`Drop “um” and “uh” from transcripts.`
               }
               control={
                 <Switch
                   aria-label={gt`Remove filler words`}
-                  disabled={destination.device || destination.providerInstanceId !== undefined}
+                  disabled={destination.device}
                   checked={settings.speechRemoveFillerWords}
                   onCheckedChange={(checked) =>
                     void updateClientSettings({ speechRemoveFillerWords: checked })

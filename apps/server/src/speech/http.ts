@@ -40,7 +40,6 @@ import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
-import * as VibeNarration from "./VibeNarration.ts";
 import { rawAsset } from "../rawAsset.ts";
 
 const parseAudio = Option.liftThrowable(decodeSpeechUpload);
@@ -165,7 +164,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       return wordTimingModel ? { ...catalog, wordTimingModel } : catalog;
     });
     const synthesisStreams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
-    const vibeNarration = yield* VibeNarration.VibeNarrationStreams;
     const mathSpeech = yield* MathSpeech.MathSpeech;
     const mapInstallError =
       (includeDownloadDetail = false) =>
@@ -210,7 +208,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
                         new SpeechSynthesisError({
                           provider: error.provider,
                           reason: error.reason,
-                          ...mistralFields(error),
                         }),
                       ),
                     ServerSettingsError: (error) =>
@@ -228,11 +225,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             Effect.catchTags({
               SpeechSynthesisError: (error) =>
                 Effect.fail(
-                  new SpeechSynthesisError({
-                    provider: error.provider,
-                    reason: error.reason,
-                    ...mistralFields(error),
-                  }),
+                  new SpeechSynthesisError({ provider: error.provider, reason: error.reason }),
                 ),
               ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
             }),
@@ -248,52 +241,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             args.payload.token,
             args.payload.after,
             args.payload.levelsAfter,
-          );
-        }),
-      )
-      .handle(
-        "vibeNarrationModels",
-        Effect.fn("environment.voice.vibeNarrationModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* vibeNarration.catalog(args.params.providerInstanceId).pipe(
-            Effect.catchTags({
-              SpeechSynthesisError: (error) =>
-                Effect.fail(new SpeechSynthesisError({ provider: "vibe", reason: error.reason })),
-            }),
-          );
-        }),
-      )
-      .handle(
-        "startVibeNarration",
-        Effect.fn("environment.voice.startVibeNarration")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          const token = yield* vibeNarration
-            .start(args.params.providerInstanceId, args.payload)
-            .pipe(
-              Effect.catchTags({
-                SpeechSynthesisError: (error) =>
-                  Effect.fail(new SpeechSynthesisError({ provider: "vibe", reason: error.reason })),
-              }),
-            );
-          return { token };
-        }),
-      )
-      .handle(
-        "vibeNarrationStatus",
-        Effect.fn("environment.voice.vibeNarrationStatus")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* vibeNarration.status(args.payload.token, args.payload.after);
-        }),
-      )
-      .handle(
-        "cancelVibeNarration",
-        Effect.fn("environment.voice.cancelVibeNarration")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          yield* vibeNarration.cancel(args.payload.token).pipe(
-            Effect.catchTags({
-              SpeechSynthesisError: (error) =>
-                Effect.fail(new SpeechSynthesisError({ provider: "vibe", reason: error.reason })),
-            }),
           );
         }),
       )
@@ -436,17 +383,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
               contentType: "text/html; charset=utf-8",
               headers: SIGN_IN_PAGE_HEADERS,
             },
-          );
-        }),
-      )
-      .handle(
-        "mistralModels",
-        Effect.fn("environment.voice.mistralModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* cloud.mistralModels.pipe(
-            Effect.catchTags({
-              ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
-            }),
           );
         }),
       )
@@ -601,10 +537,3 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       );
   }),
 ).pipe(Layer.provide(bodyLimit), Layer.provide(SpeechPostProcessing.layer));
-
-function mistralFields(error: SpeechSynthesisError) {
-  return {
-    ...(error.mistralIssue ? { mistralIssue: error.mistralIssue } : {}),
-    ...(error.retryAt ? { retryAt: error.retryAt } : {}),
-  };
-}

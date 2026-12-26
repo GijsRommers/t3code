@@ -7,13 +7,15 @@ import type {
   OrchestrationV2WebSearchResult,
 } from "@t3tools/contracts/orchestrationV2";
 
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { claudeMcpToolName, MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
+import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import { vibeMcpApp } from "./mcpApps.ts";
-import { asRecord, nonBlank } from "./record.ts";
+import { asRecord, nonBlank, nonEmpty } from "./record.ts";
 
 type HistoryItemBase = Omit<
   Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
@@ -332,4 +334,46 @@ export function vibeHistoryTurnItem(
               : { result: output },
         }),
   };
+}
+
+/**
+ * A command that still runs sends its output as deltas, apart from the item itself, so a long
+ * log is not repeated with every line it grows by.
+ */
+export function runningCommandEvents(
+  turnItem: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
+  entry: Record<string, unknown>,
+  update:
+    | {
+        readonly previous: Record<string, unknown> | undefined;
+        readonly patch?: ReadonlyArray<unknown>;
+        readonly replaceOutput?: boolean;
+      }
+    | undefined,
+) {
+  const events: ProviderAdapter.ProviderAdapterEvent[] = [];
+  const { output, ...lifecycle } = turnItem;
+  const outputOnly = update?.patch?.every((operation) => {
+    const path = asRecord(operation)?.["path"];
+    return path === "/state/outputText" || path === "/updatedAt";
+  });
+  if (!outputOnly) {
+    events.push({ type: "turn_item.updated", driver: VIBE_PROVIDER, turnItem: lifecycle });
+  }
+  const previous = nonEmpty(asRecord(update?.previous?.["state"])?.["outputText"]) ?? "";
+  const current = nonEmpty(asRecord(entry["state"])?.["outputText"]) ?? output ?? "";
+  if (current !== previous || update?.previous === undefined || update.replaceOutput) {
+    // With no earlier entry the hub may still hold this command's output: replace it.
+    const appended =
+      update?.previous !== undefined && !update.replaceOutput && current.startsWith(previous);
+    events.push({
+      type: "command_output.delta",
+      driver: VIBE_PROVIDER,
+      threadId: turnItem.threadId,
+      itemId: turnItem.id,
+      chunk: appended ? current.slice(previous.length) : current,
+      ...(appended ? {} : { replace: true as const }),
+    });
+  }
+  return events;
 }

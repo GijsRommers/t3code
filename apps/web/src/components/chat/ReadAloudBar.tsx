@@ -1,5 +1,4 @@
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts/readAloud";
-import { readAloudProviderCapabilities } from "@t3tools/client-runtime/read-aloud";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
@@ -30,25 +29,20 @@ export function ReadAloudBar() {
   );
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
-  const capabilities = readAloudProviderCapabilities(settings.provider);
-  const hostAudio = capabilities.audioLocation === "environment";
   const shown =
     state.status === "loading" || state.status === "playing" || state.status === "paused";
   const [level, setLevel] = useState(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the playing audio's loudness, which only the player reports.
-  useEffect(
-    () => (shown && capabilities.levels ? readAloudController.subscribeLevel(setLevel) : undefined),
-    [shown, capabilities.levels],
-  );
+  useEffect(() => (shown ? readAloudController.subscribeLevel(setLevel) : undefined), [shown]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Holds a document listener that pauses reading when a page video or audio starts.
   useEffect(() => {
-    if (!shown || !capabilities.pause) return;
+    if (!shown) return;
     // Media events do not bubble, so only a capture listener hears every page video start.
     // The read-aloud audio is never in the document, so it does not pause itself.
     const pauseForMedia = () => readAloudController.pause();
     view.document.addEventListener("play", pauseForMedia, true);
     return () => view.document.removeEventListener("play", pauseForMedia, true);
-  }, [shown, capabilities.pause, view]);
+  }, [shown, view]);
   if (!shown) return null;
   const paused = state.status === "paused";
   const toggle = paused ? gt`Resume reading` : gt`Pause reading`;
@@ -57,35 +51,29 @@ export function ReadAloudBar() {
       <ComposerBanner.Root role="toolbar" aria-label={gt`Read aloud`}>
         <ComposerBanner.Row>
           <ComposerBanner.Content className="gap-1.5">
-            {capabilities.pause ? (
-              <BarButton
-                label={toggle}
-                onClick={() =>
-                  paused ? void readAloudController.resume() : readAloudController.pause()
-                }
-              >
-                {paused ? (
-                  <PlayIcon className="fill-current" />
-                ) : (
-                  <PauseIcon className="fill-current" />
-                )}
-              </BarButton>
-            ) : null}
+            <BarButton
+              label={toggle}
+              onClick={() =>
+                paused ? void readAloudController.resume() : readAloudController.pause()
+              }
+            >
+              {paused ? (
+                <PlayIcon className="fill-current" />
+              ) : (
+                <PauseIcon className="fill-current" />
+              )}
+            </BarButton>
             {/* Trimmed to its capitals, so centering lines the letters up with the icon, not the line box. */}
             <span className="min-w-0 truncate py-1 font-medium [text-box:trim-both_cap_alphabetic]">
-              {hostAudio
-                ? state.status === "loading"
-                  ? gt`Starting on the selected environment`
-                  : gt`Playing on the selected environment, not this device`
-                : state.status === "loading"
-                  ? gt`Preparing to read`
-                  : paused
-                    ? gt`Paused`
-                    : gt`Reading aloud`}
+              {state.status === "loading"
+                ? gt`Preparing to read`
+                : paused
+                  ? gt`Paused`
+                  : gt`Reading aloud`}
             </span>
           </ComposerBanner.Content>
           <ComposerBanner.Actions className="flex-nowrap">
-            {away && capabilities.wordHighlighting ? (
+            {away ? (
               <Badge
                 variant="info"
                 size="control"
@@ -95,35 +83,31 @@ export function ReadAloudBar() {
                 {gt`Jump to current`}
               </Badge>
             ) : null}
-            {capabilities.levels ? (
-              <div className="flex w-12 items-center">
-                <VoiceWaveform level={paused ? 0 : level} />
-              </div>
-            ) : null}
-            {capabilities.speed ? (
-              // As wide as the widest speed, so picking one never moves the waveform.
-              <div className="flex w-18 justify-end">
-                <Select
-                  value={String(settings.speed)}
-                  onValueChange={(value) => {
-                    const speed = Number(value);
-                    void updateClientSettings({ readAloud: { ...settings, speed } });
-                    void readAloudController.setSpeed(speed);
-                  }}
-                >
-                  <SelectTrigger size="compact" variant="ghost" aria-label={gt`Read-aloud speed`}>
-                    <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {READ_ALOUD_SPEEDS.map((speed) => (
-                      <SelectItem key={speed} value={String(speed)}>
-                        {speedFormat.format(speed)}×
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-            ) : null}
+            <div className="flex w-12 items-center">
+              <VoiceWaveform level={paused ? 0 : level} />
+            </div>
+            {/* As wide as the widest speed, so picking one never moves the waveform. */}
+            <div className="flex w-18 justify-end">
+              <Select
+                value={String(settings.speed)}
+                onValueChange={(value) => {
+                  const speed = Number(value);
+                  void updateClientSettings({ readAloud: { ...settings, speed } });
+                  void readAloudController.setSpeed(speed);
+                }}
+              >
+                <SelectTrigger size="compact" variant="ghost" aria-label={gt`Read-aloud speed`}>
+                  <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {READ_ALOUD_SPEEDS.map((speed) => (
+                    <SelectItem key={speed} value={String(speed)}>
+                      {speedFormat.format(speed)}×
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
             <BarButton label={gt`Stop reading`} onClick={() => readAloudController.stop()}>
               <SquareIcon className="fill-current" />
             </BarButton>

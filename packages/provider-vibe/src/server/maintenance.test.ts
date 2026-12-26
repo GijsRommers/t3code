@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Fixtures write real executables and uv receipts that the maintenance probe reads from disk.
-import { describe, expect, it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -16,17 +16,11 @@ import {
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
-import {
-  fetchLatestVibeVersionFromPypi,
-  makeVibeMaintenanceResolver,
-  VIBE_PYPI_PACKAGE_NAME,
-} from "./maintenance.ts";
+import { makeVibeMaintenanceResolver, VIBE_PYPI_PACKAGE_NAME } from "./maintenance.ts";
 
 const makeTempDir = (name: string) =>
   NodePath.join(NodeFS.realpathSync(NodeOS.tmpdir()), `${name}-${NodeCrypto.randomUUID()}`);
@@ -93,37 +87,6 @@ entrypoints = [
     { name = "vibe-app-server", install-path = "${installPath}", from = "mistral-vibe" },
 ]
 `;
-
-const pinnedRequirement = '{ name = "mistral-vibe", extras = ["x"], specifier = "==3.0.1" }';
-
-describe("fetchLatestVibeVersionFromPypi", () => {
-  it.effect.each([
-    { status: 200, version: "3.1.0", yanked: false, expected: "3.1.0" },
-    { status: 200, version: "3.1.0", yanked: true, expected: null },
-  ])("reads public PyPI release metadata ($status, $version, yanked: $yanked)", (test) =>
-    Effect.gen(function* () {
-      const client = HttpClient.make((request) => {
-        expect(request.url).toBe(`https://pypi.org/pypi/${VIBE_PYPI_PACKAGE_NAME}/json`);
-        return Effect.succeed(
-          HttpClientResponse.fromWeb(
-            request,
-            Response.json(
-              {
-                info: { version: test.version },
-                urls: [{ yanked: test.yanked }],
-              },
-              { status: test.status },
-            ),
-          ),
-        );
-      });
-      const version = yield* fetchLatestVibeVersionFromPypi().pipe(
-        Effect.provideService(HttpClient.HttpClient, client),
-      );
-      expect(version).toBe(test.expected);
-    }),
-  );
-});
 
 interface UvFixture {
   readonly uvBinDir: string;
@@ -251,78 +214,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, Layer.succeed(HostProcess.Environmen
         );
         expect(capabilities.update).toBeNull();
         expect(capabilities.installPath).toBe(foreign);
-      }),
-    );
-
-    it.effect.each([
-      { name: "pinned", receipt: receipt(pinnedRequirement), env: {} },
-      { name: "a custom index", receipt: receipt(), env: { UV_INDEX_URL: "https://example.test" } },
-    ])(
-      "keeps uv installs with $name on manual updates on Unix",
-      (input) =>
-        Effect.gen(function* () {
-          const fixture = uvFixture(makeTempDir("vibe-uv-manual"), input.receipt);
-          const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-            makeVibeMaintenanceResolver(PYPI_STUB),
-            { binaryPath: fixture.toolEnvBinary, env: { PATH: fixture.uvBinDir, ...input.env } },
-          ).pipe(
-            Effect.provideService(
-              ChildProcessSpawner.ChildProcessSpawner,
-              stubSpawner(uvAnswers(fixture.toolDir)),
-            ),
-            withoutHostUvConfig,
-          );
-          expect(capabilities.update).toBeNull();
-          expect(capabilities.manualCommand).toBe(`uv tool upgrade ${VIBE_PYPI_PACKAGE_NAME}`);
-          expect(capabilities.lookupLatestVersion).toBeUndefined();
-        }),
-      { skip: !canManageUvOnHost },
-    );
-
-    it.effect("hands a Homebrew keg to `brew upgrade mistral-vibe`", () =>
-      Effect.gen(function* () {
-        const tempDir = makeTempDir("vibe-brew");
-        const prefix = NodePath.join(tempDir, "brew");
-        const kegBinary = NodePath.join(
-          prefix,
-          "Cellar",
-          VIBE_PYPI_PACKAGE_NAME,
-          "3.0.1",
-          "bin",
-          "vibe-app-server",
-        );
-        writeExecutable(kegBinary);
-        const brewPath = NodePath.join(prefix, "bin", "brew");
-        writeExecutable(brewPath);
-        const spawned: Array<ReadonlyArray<string>> = [];
-        const capabilities = yield* makeVibeMaintenanceResolver(PYPI_STUB)
-          .resolve({
-            binaryPath: kegBinary,
-            resolvedCommandPath: kegBinary,
-            realCommandPath: kegBinary,
-            env: { PATH: "", HOME: tempDir },
-            platform: "darwin",
-          })
-          .pipe(
-            Effect.provideService(
-              ChildProcessSpawner.ChildProcessSpawner,
-              stubSpawner((command, args) => {
-                if (args[0] === "--prefix") return { stdout: `${prefix}\n` };
-                if (args[0] === "info") {
-                  return {
-                    stdout: JSON.stringify({
-                      formulae: [{ name: VIBE_PYPI_PACKAGE_NAME, versions: { stable: "3.1.0" } }],
-                    }),
-                  };
-                }
-                return { exitCode: 1 };
-              }, spawned),
-            ),
-          );
-        expect(capabilities.update?.executable).toBe(brewPath);
-        expect(capabilities.update?.args).toEqual(["upgrade", VIBE_PYPI_PACKAGE_NAME]);
-        expect(capabilities.update?.command).toBe(`brew upgrade ${VIBE_PYPI_PACKAGE_NAME}`);
-        expect(yield* requireLookup(capabilities)).toBe("3.1.0");
       }),
     );
   },

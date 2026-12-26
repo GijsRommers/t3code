@@ -8,7 +8,6 @@ import type {
 } from "@t3tools/contracts/usage";
 import type * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
-import type { mergeProviderInstanceEnvironment } from "./instanceEnvironment.ts";
 
 export type UsageSpeed = "standard" | "fast" | "ultrafast";
 
@@ -114,9 +113,7 @@ export interface ProviderUsageScanInput<Config> {
   readonly stateDir?: string;
 }
 
-interface ProviderUsageReaderOptions {
-  /** Applies a reader's launch environment policy before instance overrides. */
-  readonly resolveEnvironment?: typeof mergeProviderInstanceEnvironment;
+interface ProviderUsageRateModel {
   /**
    * The rate-table name for a model ID this provider records with a separate `rateModel`, so
    * usage mapped onto that ID prices like the provider's own records of it.
@@ -125,7 +122,7 @@ interface ProviderUsageReaderOptions {
 }
 
 export type ProviderUsageReader<Config, R> =
-  | (ProviderUsageReaderOptions & {
+  | (ProviderUsageRateModel & {
       readonly kind: "transcripts";
       readonly provider: UsageProviderKind;
       readonly format: TranscriptUsageFormat<unknown>;
@@ -148,7 +145,7 @@ export type ProviderUsageReader<Config, R> =
         R
       >;
     })
-  | (ProviderUsageReaderOptions & {
+  | (ProviderUsageRateModel & {
       readonly kind: "scan";
       readonly provider: UsageProviderKind;
       /** Fails only when the whole usage read cannot go on; an unreadable source is a status. */

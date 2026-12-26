@@ -12,7 +12,6 @@ import {
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { type ClientSettings, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type {
   CloudSpeechModelId,
@@ -33,7 +32,6 @@ import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
-import { createProviderVoiceInputPlatform } from "./providerVoiceInput";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
   bindAudioGrant,
@@ -103,7 +101,6 @@ type SessionKey = {
   readonly grantId: string | null;
   readonly cloudProvider: CloudSpeechProvider | undefined;
   readonly cloudModel: CloudSpeechModelId | undefined;
-  readonly providerInstanceId: ProviderInstanceId | undefined;
 };
 
 const SILENT_ACTIVITY: VoiceInputSessionActivity = { level: 0, levels: 0, preview: null };
@@ -212,26 +209,18 @@ export class VoiceInputSession {
       onError: (failure: VoiceInputFailure) => {
         if (!this.disposed) void this.controller.interruptRecording(failure);
       },
-      onText: (preview: SpeechStreamText) => {
-        if (!this.disposed) this.publishActivity({ ...this.activity, preview });
-      },
     };
-    const platform =
-      key.providerInstanceId && key.prepared
-        ? createProviderVoiceInputPlatform({
-            ...platformInput,
-            prepared: key.prepared,
-            providerInstanceId: key.providerInstanceId,
-            onLimit: () => void this.controller.stop(),
-          })
-        : key.prepared
-          ? createBrowserVoiceInputPlatform({
-              ...platformInput,
-              prepared: key.prepared,
-              cloudProvider: key.cloudProvider,
-              cloudModel: key.cloudModel,
-            })
-          : createAppleSpeechVoiceInputPlatform(platformInput);
+    const platform = key.prepared
+      ? createBrowserVoiceInputPlatform({
+          ...platformInput,
+          prepared: key.prepared,
+          cloudProvider: key.cloudProvider,
+          cloudModel: key.cloudModel,
+          onText: (preview) => {
+            if (!this.disposed) this.publishActivity({ ...this.activity, preview });
+          },
+        })
+      : createAppleSpeechVoiceInputPlatform(platformInput);
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
       transcript,
       options,
@@ -260,14 +249,10 @@ export class VoiceInputSession {
       ).then((result) => result.text);
     };
     this.controller = new VoiceInputController({
-      retryFailedRecording: key.providerInstanceId === undefined,
+      retryFailedRecording: true,
       recorder: platform.recorder,
-      canStart: () =>
-        key.providerInstanceId !== undefined ||
-        !this.target?.attachRecording ||
-        readRawAudioChoice() === true,
+      canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
       getRecordingHandler: () => {
-        if (key.providerInstanceId !== undefined) return null;
         const target = this.target;
         const attach = target?.attachRecording;
         if (!target || !attach) return null;
@@ -495,8 +480,7 @@ function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
     session.key.prepared === key.prepared &&
     session.key.grantId === key.grantId &&
     session.key.cloudProvider === key.cloudProvider &&
-    session.key.cloudModel === key.cloudModel &&
-    session.key.providerInstanceId === key.providerInstanceId
+    session.key.cloudModel === key.cloudModel
   );
 }
 
@@ -545,31 +529,22 @@ export function useRetainedVoiceInputSession(input: {
   readonly onDevice?: boolean | undefined;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   readonly cloudModel?: CloudSpeechModelId | undefined;
-  readonly providerInstanceId?: ProviderInstanceId | undefined;
 }) {
   const [rawAudio] = useRawAudioChoice();
   const recording = useSyncExternalStore(subscribeRegistry, activeRecording);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain raw capture independently of changes to the transcription destination
   useEffect(() => (recording ? retainVoiceInputSession(recording.key) : undefined), [recording]);
-  const { cloudProvider, cloudModel, providerInstanceId } = input;
+  const { cloudProvider, cloudModel } = input;
   const prepared = input.onDevice ? null : input.prepared;
   const grantId = input.onDevice || prepared ? input.grantId : null;
   const ready = grantId !== null || rawAudio === true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
   useEffect(() => {
     if (!ready || typeof navigator === "undefined") return;
-    return retainVoiceInputSession({
-      prepared,
-      grantId,
-      cloudProvider,
-      cloudModel,
-      providerInstanceId,
-    });
-  }, [ready, prepared, grantId, cloudProvider, cloudModel, providerInstanceId]);
+    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
+  }, [ready, prepared, grantId, cloudProvider, cloudModel]);
   const destinationSession = useSyncExternalStore(subscribeRegistry, () =>
-    ready
-      ? findSession({ prepared, grantId, cloudProvider, cloudModel, providerInstanceId })
-      : null,
+    ready ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
   );
   return { session: recording ?? destinationSession, destinationSession };
 }

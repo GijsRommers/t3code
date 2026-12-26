@@ -19,7 +19,6 @@ export {
   getEnvironmentSpeechModels,
   getCloudSpeechKeys,
   getCloudSpeechModels,
-  getMistralSpeechModels,
   requireCloudSpeechKey,
   setCloudSpeechKey,
   startOpenRouterSignIn,
@@ -44,17 +43,12 @@ export {
   activeAudioChoice,
   AudioChoice,
   AudioDestination,
-  cloudVoiceDestination,
-  cloudVoiceModel,
-  mistralRealtimeModel,
-  mistralModelChoices,
   AudioGrant,
-  ProviderAudioDestination,
   pendingAudioGrant,
   VOICE_AUDIO_GRANT_STORAGE_KEY,
   voiceAudioGrantSavedKey,
 } from "./destination.ts";
-export { realtimeVoiceTranscriber, openProviderSpeechStream, openSpeechStream } from "./stream.ts";
+export { openSpeechStream } from "./stream.ts";
 export {
   VoiceTranscriptionError,
   throwIfVoiceTranscriptionAborted,
@@ -67,12 +61,9 @@ export {
 
 export {
   cancelSpeechSynthesisModelDownload,
-  cancelVibeNarration,
   downloadSpeechSynthesisModel,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
-  getVibeNarrationModels,
-  getVibeNarrationStatus,
   isSpeechModelBusyError,
   speechModelDownloadErrorDetail,
   speakSpeechMath,
@@ -80,5 +71,4 @@ export {
   prepareSpeechSynthesis,
   removeSpeechSynthesisModel,
   startSpeechSynthesis,
-  startVibeNarration,
 } from "./environment.ts";

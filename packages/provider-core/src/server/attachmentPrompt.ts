@@ -174,18 +174,14 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
 )(function* (input: {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
-  readonly includeAttachmentPath?: (attachment: ChatAttachment) => boolean;
   readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
   readonly resolveExtractedTextPath?:
     | ((path: string) => Effect.Effect<string | undefined>)
     | undefined;
 }) {
-  const pathAttachments = input.includeAttachmentPath
-    ? input.attachments.filter(input.includeAttachmentPath)
-    : input.attachments;
   let text = input.text;
   // The text-input budget must never hide the existence of an attachment.
-  for (const attachment of pathAttachments) {
+  for (const attachment of input.attachments) {
     const path = input.resolveAttachmentPath(attachment);
     const extracted =
       path === null || !input.resolveExtractedTextPath
@@ -199,9 +195,7 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
   }
 
   const truncationNotice =
-    pathAttachments.length > 0
-      ? "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]"
-      : "[Optional captured-window context was truncated to fit the prompt budget.]";
+    "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]";
   let truncated = false;
   const appendContext = (context: string) => {
     const candidate = text ? `${text}\n\n${context}` : context;

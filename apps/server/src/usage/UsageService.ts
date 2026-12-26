@@ -810,9 +810,10 @@ export const make = Effect.gen(function* () {
         const instanceConfig: ProviderUsageInstance<Config> = {
           instanceId: ProviderInstanceId.make(id),
           config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
-          environment: yield* (
-            driver.usage?.resolveEnvironment ?? mergeProviderInstanceEnvironment
-          )(instance.environment, hostEnvironment),
+          environment: yield* mergeProviderInstanceEnvironment(
+            instance.environment,
+            hostEnvironment,
+          ),
           configured: Object.hasOwn(settings.providerInstances, id),
         };
         return instanceConfig;

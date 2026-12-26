@@ -18,8 +18,6 @@ export const ServerProviderUsageWindow = Schema.Struct({
   modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
-  /** This meter keeps counting after the included allowance is used. */
-  informational: Schema.optional(Schema.Literal(true)),
   resetsAt: Schema.optional(IsoDateTime),
   /** The account keeps working past this limit, at extra cost. */
   overageAllowed: Schema.optional(Schema.Boolean),

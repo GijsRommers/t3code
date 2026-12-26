@@ -22,7 +22,7 @@ const sentKey = (init: RequestInit | undefined) => {
   return headers.get("xi-api-key") ?? headers.get("authorization")?.replace(/^Bearer /, "");
 };
 
-it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
+it.effect.each(["openai", "xai", "elevenlabs"] as const)(
   "sends only to %s using its own saved key",
   (provider) =>
     Effect.gen(function* () {
@@ -34,26 +34,6 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
       let cached: string | undefined;
       const read = vi.fn(() => Effect.sync(() => [(cached ??= resolved)]));
       const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "hello" }));
-      const catalog = vi.fn<typeof fetch>(async () =>
-        Response.json({
-          data: [
-            {
-              id: "voxtral-small-transcribe-3-1",
-              audio_transcription_capabilities: { modes: ["offline"] },
-            },
-            {
-              id: "future-voice",
-              audio_transcription_capabilities: { modes: ["offline", "realtime"] },
-            },
-            { id: "live-only", audio_transcription_capabilities: { modes: ["realtime"] } },
-            { id: "chat" },
-          ],
-        }),
-      );
-      const request: typeof fetch = (url, init) =>
-        String(url) === "https://api.mistral.ai/v1/models"
-          ? catalog(url, init)
-          : upstream(url, init);
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
           CloudSpeech.layer.pipe(
@@ -88,16 +68,15 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
             speechCustomWords: ["T3 Code", ...words].map((term) => ({ term, aliases: [] })),
             speechHints: ["Server", "T3 Code", rejected],
           })
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, request));
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
       yield* service.setKey(provider === "openai" ? "xai" : "openai", Redacted.make("other"));
       expect((yield* Effect.flip(transcribe()))._tag).toBe("CloudSpeechError");
       yield* service.setKey(provider, Redacted.make("chosen"));
       expect(yield* service.configured()).toEqual({
         openai: true,
-        xai: provider === "openai" || provider === "xai",
+        xai: provider !== "elevenlabs",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
-        mistral: provider === "mistral",
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -108,7 +87,6 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
           openai: "https://api.openai.com/v1/audio/transcriptions",
           xai: "https://api.x.ai/v1/stt",
           elevenlabs: "https://api.elevenlabs.io/v1/speech-to-text",
-          mistral: "https://api.mistral.ai/v1/audio/transcriptions",
         }[provider],
       );
       expect(init?.redirect).toBe("error");
@@ -120,18 +98,14 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
         openai: { model: "model", keyterms: "keywords[]", language: "languages[]" },
         xai: { model: "model", keyterms: "keyterm", language: "language" },
         elevenlabs: { model: "model_id", keyterms: "keyterms", language: "language_code" },
-        mistral: { model: "model", keyterms: "context_bias", language: "language" },
       }[provider];
       expect(form.get(fields.model)).toBe(
-        {
-          openai: "gpt-transcribe",
-          xai: "grok-voice-transcribe-2.0",
-          elevenlabs: "scribe_v3",
-          mistral: "voxtral-small-transcribe-3-1",
-        }[provider],
+        { openai: "gpt-transcribe", xai: "grok-voice-transcribe-2.0", elevenlabs: "scribe_v3" }[
+          provider
+        ],
       );
       expect(form.getAll(fields.keyterms)).toEqual(
-        provider === "xai" || provider === "mistral"
+        provider === "xai"
           ? ["Server", "T3 Code", rejected, ...words.slice(0, 97)]
           : ["Server", "T3 Code", ...words.slice(0, 98)],
       );
@@ -164,45 +138,10 @@ it.effect.each(["openai", "xai", "elevenlabs", "mistral"] as const)(
       });
       expect(upstream).toHaveBeenCalledTimes(3);
       yield* service.setKey(provider, Redacted.make("chosen"));
-      if (provider === "mistral") {
-        expect(catalog.mock.calls.map(([, init]) => sentKey(init))).toEqual([
-          "chosen",
-          "resolved-fixture",
-        ]);
-        const choices = yield* service.mistralModels.pipe(
-          Effect.provideService(FetchHttpClient.Fetch, request),
-        );
-        expect(choices.models.map(({ id }) => id)).toEqual([
-          "voxtral-small-transcribe-3-1",
-          "future-voice",
-          "realtime:future-voice",
-          "realtime:live-only",
-        ]);
-        const send = (model: string) =>
-          service
-            .transcribe(provider, new Uint8Array(4), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, model)
-            .pipe(Effect.provideService(FetchHttpClient.Fetch, request));
-        expect(yield* Effect.flip(send("live-only"))).toMatchObject({
-          reason: "model-unavailable",
-        });
-        expect(upstream).toHaveBeenCalledTimes(3);
-        upstream.mockResolvedValueOnce(
-          Response.json({ code: 2308, message: "private" }, { status: 402 }),
-        );
-        const billing = yield* Effect.flip(send("future-voice"));
-        expect(billing).toMatchObject({ mistralIssue: "credits", reason: "unavailable" });
-        expect(billing.message).toContain("https://admin.mistral.ai/organization/billing");
-        expect(billing.message).not.toContain("private");
-        yield* send("future-voice");
-        expect(catalog).toHaveBeenCalledTimes(3);
-        expect((upstream.mock.calls.at(-1)![1]!.body as FormData).get("model")).toBe(
-          "future-voice",
-        );
-      }
       const original = new TextEncoder().encode("....ftypM4A ...");
       yield* service
         .transcribe(provider, original, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, undefined, "m4a")
-        .pipe(Effect.provideService(FetchHttpClient.Fetch, request));
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
       const file = (upstream.mock.calls.at(-1)![1]!.body as FormData).get("file") as File;
       expect(file.name).toBe("dictation.m4a");
       expect(file.type).toBe("audio/mp4");

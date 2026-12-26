@@ -17,7 +17,7 @@ import { type ManagedPolicySummary, isManagedSettingPath } from "@t3tools/contra
 import type { McpGatewayServer, McpGatewayServers } from "@t3tools/contracts/provider";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
-import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
+import { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -50,7 +50,6 @@ import {
 import type { AtomCommandResult } from "./state/runtime.ts";
 import { type createServerEnvironmentAtoms, writeAgentMcpServerOff } from "./state/server.ts";
 import {
-  canTurnAgentMcpServerOff,
   configOf,
   type EnvironmentMcpFailures,
   GATEWAY_OFF_MESSAGES,
@@ -740,8 +739,20 @@ const agentLock = (environment: ToolsEnvironment, projectSelected: boolean): Too
   scopeLock(projectSelected) ??
   managedLock(environment, "disabledAgentMcpServers");
 
+/**
+ * Whether T3 can keep agents from loading their own copy. Only Claude, Codex, Copilot and Vibe
+ * sessions apply the switch, and Codex splits config keys on every dot, so it can't name a server with one.
+ */
 const canTurnCopyOff = ({ settings }: ToolsEnvironment, copy: AgentMcpServer) =>
-  settings !== null && canTurnAgentMcpServerOff(settings, copy);
+  settings !== null &&
+  !isT3McpServer(settings, copy.name) &&
+  copy.sources.some(
+    ({ driver }) =>
+      driver === "claudeAgent" ||
+      driver === "githubCopilot" ||
+      driver === "vibe" ||
+      (driver === "codex" && !copy.name.includes(".")),
+  );
 
 export type ToolAction =
   | "sign-in"

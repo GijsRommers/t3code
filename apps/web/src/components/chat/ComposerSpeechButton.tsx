@@ -15,7 +15,6 @@ import {
   SILENT_LEVEL_HISTORY,
   useRetainedVoiceInputSession,
   useVoiceInputSessionSnapshot,
-  useVoiceInputSessionActivity,
 } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -259,22 +258,6 @@ function ComposerSpeechDownload(props: {
   );
 }
 
-export function ComposerDictationPreview({ ownerKey }: { ownerKey: string }) {
-  const destination = useVoiceTranscriptionDestination();
-  const { session } = useRetainedVoiceInputSession(destination);
-  const preview = useVoiceInputSessionActivity(
-    session,
-    ownerKey,
-    (activity) => activity.preview?.committed,
-  );
-  if (!preview) return null;
-  return (
-    <p className="mb-1 flex justify-end overflow-hidden text-sm text-muted-foreground" dir="auto">
-      <span className="min-w-full shrink-0 whitespace-nowrap">{preview.slice(-256)}</span>
-    </p>
-  );
-}
-
 /** Subscribe here so microphone levels never re-render the editor. */
 export function ComposerDictationLevel(props: {
   ownerKey: string;
@@ -285,12 +268,9 @@ export function ComposerDictationLevel(props: {
    */
   size?: "row" | "pill" | "compact";
 }) {
-  const destination = useVoiceTranscriptionDestination();
-  const { session } = useRetainedVoiceInputSession(destination);
+  const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
   const { target } = useVoiceInputSessionSnapshot(session);
   const owns = session !== null && target?.ownerKey === props.ownerKey;
-  // Provider-native capture does not publish microphone levels.
-  if (destination.providerInstanceId !== undefined) return null;
   // After Stop the bars hold their last shape, dimmed, until the transcript takes their place.
   return (
     <VoiceLevelLine
@@ -310,33 +290,7 @@ export function ComposerDictationLevel(props: {
   );
 }
 
-function ProviderDictationPreview(props: {
-  ownerKey: string;
-  destination: ReturnType<typeof useVoiceTranscriptionDestination>;
-}) {
-  const { session } = useRetainedVoiceInputSession(props.destination);
-  const preview = useVoiceInputSessionActivity(
-    session,
-    props.ownerKey,
-    (activity) => activity.preview,
-  );
-  if (!preview?.committed) return null;
-  return (
-    <div className={cn(VOICE_LEVEL_PILL_SURFACE, "max-w-[90%] rounded-full px-3 py-1.5 text-sm")}>
-      <div className="flex justify-end overflow-hidden whitespace-nowrap">
-        <span dir="auto" className="shrink-0">
-          {preview.committed}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 export function ComposerDictationLevelPill(props: { ownerKey: string; live: boolean }) {
-  const destination = useVoiceTranscriptionDestination();
-  if (destination.providerInstanceId !== undefined) {
-    return <ProviderDictationPreview ownerKey={props.ownerKey} destination={destination} />;
-  }
   return (
     <div
       className={cn(

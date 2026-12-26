@@ -1806,7 +1806,7 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         sessionId: "native-session",
         userDisplayContent: { version: "1", host: "t3-code", content: [{ type: "resume" }] },
         clientUserMessageId: "message-3",
-        message: [{ type: "text", text: ProviderAdapter.RESUME_PROMPT }],
+        message: [{ type: "text", text: "Continue where you left off." }],
       });
       const second = (yield* takeEvent("provider_turn.updated")).providerTurn;
       expect(second).toMatchObject({
@@ -1995,14 +1995,13 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
         } else {
           yield* TestClock.adjust("10 seconds");
           expect(yield* Fiber.join(start)).toMatchObject({
-            failure: { _tag: "ProviderAdapterProtocolError", outcomeUnknown: true },
+            failure: { cause: { _tag: "VibeRequestUnconfirmedError" } },
           });
           expect(yield* vibe.takeRequest("session/stop")).toMatchObject({
             sessionId: "native-session",
           });
           expect(yield* Effect.flip(Stream.runDrain(runtime.events))).toMatchObject({
-            _tag: "ProviderAdapterProtocolError",
-            outcomeUnknown: true,
+            cause: { _tag: "VibeRequestUnconfirmedError" },
           });
         }
       }),

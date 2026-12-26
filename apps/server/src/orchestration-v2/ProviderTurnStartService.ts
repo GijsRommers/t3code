@@ -334,11 +334,13 @@ const refusedBeforePrompt = (error: unknown): boolean =>
   (Predicate.hasProperty(error, "cause") && refusedBeforePrompt(error.cause));
 
 // The provider may have acted on a request it never answered, so a retry could duplicate it.
-const OUTCOME_UNKNOWN_TAGS = ["CodexAppServerUnresponsiveError"] as const;
+const OUTCOME_UNKNOWN_TAGS = [
+  "CodexAppServerUnresponsiveError",
+  "VibeRequestUnconfirmedError",
+] as const;
 
 const outcomeUnknown = (error: unknown): boolean =>
   OUTCOME_UNKNOWN_TAGS.some((tag) => Predicate.isTagged(error, tag)) ||
-  ProviderAdapter.isProviderRequestOutcomeUnknown(error) ||
   (Predicate.hasProperty(error, "cause") && outcomeUnknown(error.cause));
 
 // An ACP agent that restarted under a loaded thread reloads its session when the turn starts, before
@@ -424,6 +426,8 @@ export class ProviderTurnStartRunStateMissingError extends Schema.TaggedError<Pr
 export const isProviderTurnStartRunStateMissingError = Schema.is(
   ProviderTurnStartRunStateMissingError,
 );
+
+const RESUME_PROMPT = "Continue where you left off.";
 
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
@@ -3612,9 +3616,7 @@ export const layer: Layer.Layer<
           // A resume has no text of its own; any other start may have steers joined to it.
           const ownText = turnInput.resume ? userText : turnInput.message.text;
           const requestText =
-            turnInput.resume && prompted && ownText === ""
-              ? ProviderAdapter.RESUME_PROMPT
-              : ownText;
+            turnInput.resume && prompted && ownText === "" ? RESUME_PROMPT : ownText;
           const text = slashCommand ? ownText : withInlineContext(context, requestText);
           let offerRecorded = false;
           const onPromptOffer = Effect.suspend(() => {

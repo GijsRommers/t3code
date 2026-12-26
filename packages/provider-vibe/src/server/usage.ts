@@ -13,7 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { VibeSettings } from "../settings.ts";
-import { resolveVibeInstanceEnvironment, withVibeAppServerClient } from "./appServerSupport.ts";
+import { withVibeAppServerClient } from "./appServerSupport.ts";
 
 const SCAN_DEADLINE_MS = 19_000;
 
@@ -126,7 +126,6 @@ export type VibeUsageEnv =
 export const vibeUsageReader: ProviderUsageReader<VibeSettings, VibeUsageEnv> = {
   kind: "scan",
   provider: "vibe",
-  resolveEnvironment: resolveVibeInstanceEnvironment,
   rateModel: vibeRateModel,
   scan: Effect.fn("VibeUsage.scan")(function* ({ instances, windowStartMs, retentionCutoffMs }) {
     const fileSystem = yield* FileSystem.FileSystem;

@@ -42,10 +42,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
-import {
-  isProviderNativeImageAttachment,
-  providerMessageTextWithAttachmentPaths,
-} from "@t3tools/provider-core/server/attachmentPrompt";
+import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import {
   makeLatestPromptSampler,
   offerablePromptSuggestion,
@@ -2383,7 +2380,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const message = yield* providerMessageTextWithAttachmentPaths({
         text,
         attachments,
-        includeAttachmentPath: (attachment) => !isProviderNativeImageAttachment(attachment),
         resolveAttachmentPath: host.resolveAttachmentPath,
         resolveExtractedTextPath: host.resolveExtractedTextPath,
       });
@@ -2635,7 +2631,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           refusedBeforePrompt: true,
         });
       const message = yield* prepareTurnMessage(
-        turnInput.resume ? ProviderAdapter.RESUME_PROMPT : turnInput.message.text,
+        turnInput.resume ? "Continue where you left off." : turnInput.message.text,
         turnInput.message.attachments,
       ).pipe(Effect.mapError(refused));
       const modelAlias = resolveVibeModelId(turnInput.modelSelection.model);

@@ -66,7 +66,6 @@ export function exhaustedUsageWindow(
     windows.some((window) => window.id === "five_hour" || window.id === "seven_day");
   const exhausted = windows.filter(
     (window) =>
-      !window.informational &&
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
       window.overageAllowed !== true &&
       (window.usedPercent ?? 0) >= 100 &&

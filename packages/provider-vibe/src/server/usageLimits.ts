@@ -19,7 +19,7 @@ import { MISTRAL_USAGE_URL, VIBE_USAGE_LIMIT_CODE } from "@t3tools/shared/usageL
 export function exhaustedVibeAllowance(limits: ServerProviderUsageLimits | undefined, now: number) {
   let resetAt: string | undefined;
   for (const window of limits?.windows ?? []) {
-    if (window.informational || window.usedPercent < 100) continue;
+    if (window.overageAllowed || window.usedPercent < 100) continue;
     if (!window.resetsAt || !Number.isFinite(Date.parse(window.resetsAt))) return { resetAt: null };
     const reset = Date.parse(window.resetsAt);
     if (reset > now && (!resetAt || reset > Date.parse(resetAt))) resetAt = window.resetsAt;
@@ -68,7 +68,7 @@ export function accountViewToUsageLimits(
     kind: "monthly",
     label: payAsYouGo ? `Monthly (pay-as-you-go${overage})` : "Monthly",
     usedPercent: clampPercent(budget.usagePercentage),
-    ...(payAsYouGo ? { informational: true as const } : {}),
+    ...(payAsYouGo ? { overageAllowed: true } : {}),
     ...(budget.resetAt ? { resetsAt: budget.resetAt } : {}),
     ...monthlyWindowDuration(budget.resetAt),
   };
@@ -81,7 +81,7 @@ export function accountViewToUsageLimits(
       label: "Weekly",
       usedPercent: clampPercent(week.usagePercentage),
       windowDurationMins: 7 * 24 * 60,
-      ...(payAsYouGo ? { informational: true as const } : {}),
+      ...(payAsYouGo ? { overageAllowed: true } : {}),
       ...(week.resetsAt ? { resetsAt: week.resetsAt } : {}),
     });
   return makeUsageLimits({ checkedAt, windows });

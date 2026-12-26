@@ -45,7 +45,6 @@ import {
 import type { ServerProviderAuth } from "@t3tools/contracts/server";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
-import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
@@ -606,7 +605,6 @@ export class ProviderAdapterProtocolError extends Schema.TaggedError<ProviderAda
     driver: ProviderDriverKind,
     detail: Schema.String,
     reason: Schema.optional(ProviderAdapterFailureReason),
-    outcomeUnknown: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
     payload: Schema.optional(Schema.Unknown),
   },
@@ -615,12 +613,6 @@ export class ProviderAdapterProtocolError extends Schema.TaggedError<ProviderAda
     return `${this.driver} provider protocol error: ${this.detail}.`;
   }
 }
-
-const isProtocolError = Schema.is(ProviderAdapterProtocolError);
-
-export const isProviderRequestOutcomeUnknown = (error: unknown): boolean =>
-  (isProtocolError(error) && error.outcomeUnknown === true) ||
-  (Predicate.hasProperty(error, "cause") && isProviderRequestOutcomeUnknown(error.cause));
 
 export class ProviderAdapterSessionStoppedError extends Schema.TaggedError<ProviderAdapterSessionStoppedError>()(
   "ProviderAdapterSessionStoppedError",
@@ -730,8 +722,6 @@ export type ProviderAdapterResumeTurnInput = Omit<
 > & {
   readonly messageId: MessageId;
 };
-
-export const RESUME_PROMPT = "Continue where you left off.";
 
 export function resumeTurnInput(input: ProviderAdapterResumeTurnInput): ProviderAdapterTurnInput {
   const { messageId, ...turn } = input;

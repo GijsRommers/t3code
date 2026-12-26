@@ -3,16 +3,15 @@ import type * as VibeAppServerError from "@t3tools/vibe-app-server/errors";
 
 import {
   VIBE_PROVIDER,
+  VibeRequestUnconfirmedError,
   VibeSignInRequiredError,
   vibeModelPickError,
   type vibePermissionProblem,
 } from "./appServerSupport.ts";
 import { asRecord } from "./record.ts";
 
-export const adapterError = (
-  detail: string,
-  extra?: { readonly cause?: unknown; readonly outcomeUnknown?: true },
-) => new ProviderAdapter.ProviderAdapterProtocolError({ driver: VIBE_PROVIDER, detail, ...extra });
+export const adapterError = (detail: string, extra?: { readonly cause?: unknown }) =>
+  new ProviderAdapter.ProviderAdapterProtocolError({ driver: VIBE_PROVIDER, detail, ...extra });
 
 // Fixed detail only: raw server text stays in `cause` and must not reach the UI.
 export const protocolError = (cause: unknown) =>
@@ -20,7 +19,7 @@ export const protocolError = (cause: unknown) =>
 
 /** The request may have reached Vibe, so it must not be sent again. */
 export const unconfirmed = (detail: string, cause?: unknown) =>
-  adapterError(detail, { outcomeUnknown: true, ...(cause === undefined ? {} : { cause }) });
+  adapterError(detail, { cause: new VibeRequestUnconfirmedError({ cause }) });
 
 export const unconfirmedStart = (cause?: VibeAppServerError.VibeAppServerError) =>
   unconfirmed("Vibe did not confirm the turn start", cause);

@@ -119,6 +119,16 @@ export class VibeFullAccessUnavailableError extends Schema.TaggedError<VibeFullA
   }
 }
 
+/** Vibe may have taken the request, so T3 never sends it again after this. */
+export class VibeRequestUnconfirmedError extends Schema.TaggedError<VibeRequestUnconfirmedError>()(
+  "VibeRequestUnconfirmedError",
+  { cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return "Vibe did not confirm the request. It may still have acted on it.";
+  }
+}
+
 /** T3's own words for why a mode can't be used, so they may be shown. */
 export class VibeModeUnavailableError extends Schema.TaggedError<VibeModeUnavailableError>()(
   "VibeModeUnavailableError",

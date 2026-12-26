@@ -1,7 +1,13 @@
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as VibeAppServerError from "@t3tools/vibe-app-server/errors";
 
-import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import {
+  VIBE_PROVIDER,
+  VibeSignInRequiredError,
+  vibeModelPickError,
+  type vibePermissionProblem,
+} from "./appServerSupport.ts";
+import { asRecord } from "./record.ts";
 
 export const adapterError = (
   detail: string,
@@ -29,3 +35,59 @@ export const isCallbackClosed = (cause: VibeAppServerError.VibeAppServerError) =
 export const isTurnGone = (cause: VibeAppServerError.VibeAppServerError) =>
   cause._tag === "VibeAppServerRequestError" &&
   (cause.code === "conflict" || cause.code === "stale_turn");
+
+/** Fails a resume with the error that callers never answer by replacing the native session. */
+export const keepsNativeThread = (
+  ensureInput: ProviderAdapter.ProviderAdapterEnsureThreadInput,
+  cause: NonNullable<ReturnType<typeof vibePermissionProblem>>,
+) => {
+  const providerThread = ensureInput.existingProviderThread;
+  return providerThread?.nativeThreadRef?.nativeId == null || ensureInput.forceNewNativeThread
+    ? protocolError(cause)
+    : new ProviderAdapter.ProviderAdapterThreadInUseError({
+        driver: VIBE_PROVIDER,
+        providerThreadId: providerThread.id,
+        detail: cause.message,
+        cause,
+      });
+};
+
+/** Maps the failure of `session/start` or `session/resume`. */
+export const sessionOpenError = (
+  cause: VibeAppServerError.VibeAppServerError,
+  open: {
+    /** The T3 thread whose native session the open resumed, if it resumed one. */
+    readonly resumedThread: ProviderAdapter.ProviderAdapterEnsureThreadInput["existingProviderThread"];
+    readonly interactive: boolean;
+    readonly model: string;
+  },
+) => {
+  const signInRequired =
+    cause._tag === "VibeAppServerRequestError" && cause.code === "unauthorized";
+  const harnessCode =
+    cause._tag === "VibeAppServerRequestError"
+      ? asRecord(asRecord(cause.cause)?.["data"])?.["harnessCode"]
+      : undefined;
+  const sessionBusy = harnessCode === "session_busy";
+  const newerVibeRequired =
+    harnessCode === "store_requires_newer_writer" || harnessCode === "store_requires_newer_reader";
+  // The user can recover the session in each case, so callers must not replace it.
+  if (open.resumedThread !== undefined && (signInRequired || sessionBusy || newerVibeRequired)) {
+    return new ProviderAdapter.ProviderAdapterThreadInUseError({
+      driver: VIBE_PROVIDER,
+      providerThreadId: open.resumedThread.id,
+      detail: signInRequired
+        ? new VibeSignInRequiredError().message
+        : newerVibeRequired
+          ? "This conversation was saved by a newer Mistral Vibe. Update Mistral Vibe and retry."
+          : "This conversation is open in another Vibe process. Close it there and retry.",
+      cause,
+    });
+  }
+  if (open.resumedThread !== undefined && (open.interactive || unconfirmedRequest(cause))) {
+    return unconfirmed("Vibe did not confirm the session resume.", cause);
+  }
+  return protocolError(
+    signInRequired ? new VibeSignInRequiredError() : vibeModelPickError(open.model, cause),
+  );
+};

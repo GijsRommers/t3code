@@ -4570,7 +4570,7 @@
   "f43fa890850a3e27": "Avstängd",
   "2354a8fa6832f30f": ["Slå på ", ["server"], " igen för agenter i T3 Code"],
   "6e033e6754f40bdd": "Slå på",
-  "586baddf79dc1c6f": "Servrar från dina agenters egna konfigurationer. När du lägger till en kopieras den till T3 Code utan att ändra deras filer. Om du stänger av en slutar Claude, Codex och Mistral Vibe läsa in den i T3 Code. Andra agenter gör det fortfarande.",
+  "871c4d2ef9412bb1": "Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.",
   "03266c0790a8be16": ["Inloggad på ", ["server"]],
   "f52e87345a345e4a": [["server"], " behöver en inloggning i T3 Code"],
   "40444c5493b45927": "Agenten behöver den här inloggningen för att använda servern. Du slutför den i webbläsaren.",

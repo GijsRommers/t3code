@@ -156,11 +156,6 @@ export const make = Effect.gen(function* () {
         replace ? EMPTY_TERMINAL_OUTPUT : (previous ?? EMPTY_TERMINAL_OUTPUT),
         chunk,
       );
-      if (replace && finished.has(key)) {
-        tails.delete(key);
-        setBounded(finished, key, tail, MAX_FINISHED_COMMANDS);
-        return wakeAll(key, chunk, replace);
-      }
       setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
         // Eviction invalidates viewers' state; resync on their next frame.
         for (const subscriber of subscribers.get(oldest) ?? []) {

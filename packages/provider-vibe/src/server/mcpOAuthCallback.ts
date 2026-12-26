@@ -7,7 +7,7 @@ import * as HttpClient from "effect/http/HttpClient";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-/** A sign-in an agent started, waiting for its callback page on this machine to be opened. */
+/** A sign-in Vibe started, waiting for its callback page on this machine to be opened. */
 export interface PendingMcpSignIn {
   readonly redirectUri: string;
   readonly state: string;
@@ -15,16 +15,15 @@ export interface PendingMcpSignIn {
 }
 
 /**
- * Hands a pasted callback address to the listener the agent opened on its own machine, then waits
- * for the agent to say whether the server took the sign-in.
+ * Hands a pasted callback address to the listener Vibe opened on its own machine, then waits for
+ * Vibe to say whether the server took the sign-in.
  */
 export const relayMcpOAuthCallback = Effect.fn("relayMcpOAuthCallback")(function* (input: {
-  readonly agent: string;
   readonly server: string;
   readonly callbackUrl: string;
   readonly signIn: PendingMcpSignIn;
 }) {
-  const { agent, server, signIn } = input;
+  const { server, signIn } = input;
   const fail = (detail: string) => new ProviderMcpSignInError({ server, detail });
   // A browser on this machine may already have opened the agent's callback page.
   let delivered = true;
@@ -38,10 +37,10 @@ export const relayMcpOAuthCallback = Effect.fn("relayMcpOAuthCallback")(function
     });
     if (!LOOPBACK_HOSTNAMES.has(callback.hostname)) {
       return yield* fail(
-        `${agent} takes this sign-in at ${callback.host}. Finish it in a browser that can reach that address.`,
+        `Vibe takes this sign-in at ${callback.host}. Finish it in a browser that can reach that address.`,
       );
     }
-    // The agent listens on the machine it runs on, which may not be the browser's. Its
+    // Vibe listens on the machine it runs on, which may not be the browser's. Its
     // listener closes once a browser reached it, so a refused request can still win.
     delivered = yield* HttpClient.get(callback).pipe(
       Effect.provide(FetchHttpClient.layer),
@@ -61,8 +60,8 @@ export const relayMcpOAuthCallback = Effect.fn("relayMcpOAuthCallback")(function
         Effect.fail(
           fail(
             delivered
-              ? `${agent} didn't finish the sign-in to ${server}. Start again.`
-              : `${agent} didn't take the sign-in to ${server}. Start again.`,
+              ? `Vibe didn't finish the sign-in to ${server}. Start again.`
+              : `Vibe didn't take the sign-in to ${server}. Start again.`,
           ),
         ),
     }),

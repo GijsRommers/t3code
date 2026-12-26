@@ -115,7 +115,6 @@ const decodeMistralSpeechJson = Schema.decodeUnknownEffect(
     Schema.Struct({
       type: Schema.optionalKey(Schema.String),
       audio_data: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      audioData: Schema.optionalKey(Schema.NullOr(Schema.String)),
       ...MistralErrorBody.fields,
     }),
   ),
@@ -124,10 +123,7 @@ const decodeMistralSpeechJson = Schema.decodeUnknownEffect(
 const mistralAudioBytes = (encoded: string, provider: SpeechSynthesisProvider) =>
   Effect.try({
     try: () => {
-      // Buffer's base64 decoder is deliberately lenient; speech audio must not be truncated or
-      // replaced by garbage when the provider sends a malformed or empty payload.
-      if (!/^[a-z\d+/]*={0,2}$/i.test(encoded) || encoded.length % 4 === 1)
-        throw new Error("Invalid base64 speech audio");
+      // Buffer skips what it cannot decode, so only a payload that encodes back to itself is whole.
       const bytes = Buffer.from(encoded, "base64");
       const canonical = bytes.toString("base64").replace(/=+$/, "");
       if (bytes.length === 0 || canonical !== encoded.replace(/=+$/, ""))
@@ -137,7 +133,7 @@ const mistralAudioBytes = (encoded: string, provider: SpeechSynthesisProvider) =
     catch: (cause) => new SpeechSynthesisError({ provider, reason: "unavailable", cause }),
   });
 
-/** Mistral's offline speech response: SSE audio deltas, or one base64 JSON response. */
+/** Mistral's streamed speech response: SSE audio deltas. */
 const mistralSpeechAudio = (
   response: HttpClientResponse.HttpClientResponse,
   provider: SpeechSynthesisProvider,
@@ -146,25 +142,6 @@ const mistralSpeechAudio = (
     isSynthesisError(cause)
       ? cause
       : new SpeechSynthesisError({ provider, reason: "unavailable", cause });
-  const contentType = response.headers["content-type"] ?? "";
-  if (/json/i.test(contentType)) {
-    return Stream.unwrap(
-      Effect.gen(function* () {
-        const body = yield* readSynthesisBody(response, provider, MAX_SYNTHESIS_BYTES * 2);
-        const payload = yield* decodeMistralSpeechJson(new TextDecoder().decode(body)).pipe(
-          Effect.mapError(unavailable),
-        );
-        const encoded = payload.audio_data ?? payload.audioData;
-        if (!encoded)
-          return yield* new SpeechSynthesisError({
-            provider,
-            reason: "unavailable",
-            ...mistralSpeechIssue(0, payload),
-          });
-        return Stream.make(yield* mistralAudioBytes(encoded, provider));
-      }),
-    );
-  }
   let event = "";
   let data: string[] = [];
   let done = false;
@@ -203,7 +180,7 @@ const mistralSpeechAudio = (
             ...mistralSpeechIssue(0, payload),
           });
         if (type !== "speech.audio.delta") return { type, audio: undefined };
-        const encoded = payload.audio_data ?? payload.audioData;
+        const encoded = payload.audio_data;
         if (!encoded) return yield* unavailable();
         const audio = yield* mistralAudioBytes(encoded, provider);
         hasAudio = true;
@@ -302,6 +279,7 @@ const OPENROUTER_CATALOG_URL =
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const isModelId = Schema.is(CloudSpeechModelId);
 const sameCredential = Schema.toEquivalence(SettingsSecretValue);
+const MISTRAL_MODELS_URL = "https://api.mistral.ai/v1/models";
 const OpenRouterCatalog = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optionalKey(Schema.String) })),
 });
@@ -563,29 +541,34 @@ export const layer = Layer.effect(
     const digest = yield* Digest.Digest.pipe(Effect.provide(Digest.layerWebCrypto));
     const keyFingerprint = (key: string) =>
       digest.digestHex(Digest.sha256, new TextEncoder().encode(key)).pipe(Effect.orDie);
+    /** Reads a Mistral catalog page; `fail` builds the caller's error from Mistral's refusal. */
+    const mistralGet = <A, E>(
+      url: string,
+      key: string,
+      schema: Schema.Codec<A, unknown>,
+      fail: (fields?: Effect.Success<ReturnType<typeof mistralFailure>>) => E,
+    ) =>
+      execute(HttpClientRequest.get(url).pipe(authorize("mistral", key))).pipe(
+        Effect.mapError(() => fail()),
+        Effect.flatMap((response) =>
+          response.status === 200
+            ? HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+                Effect.mapError(() => fail()),
+              )
+            : mistralFailure(response, key).pipe(
+                Effect.flatMap((fields) => Effect.fail(fail(fields))),
+              ),
+        ),
+      );
     let cached: { fingerprint: string; catalog: MistralSpeechModels; expires: number } | undefined;
     const catalogForKey = Effect.fn("CloudSpeech.mistralCatalog")(function* (key: string) {
       const fingerprint = yield* keyFingerprint(key);
       const previous = cached?.fingerprint === fingerprint ? cached : undefined;
       if (previous && previous.expires > (yield* Clock.currentTimeMillis)) return previous.catalog;
-      const unavailable = () =>
-        new CloudSpeechError({ provider: "mistral", reason: "unavailable" });
-      const result = yield* Effect.gen(function* () {
-        const response = yield* execute(
-          HttpClientRequest.get("https://api.mistral.ai/v1/models").pipe(authorize("mistral", key)),
-        ).pipe(Effect.mapError(unavailable));
-        if (response.status !== 200)
-          return yield* new CloudSpeechError({
-            provider: "mistral",
-            reason: "unavailable",
-            ...(yield* mistralFailure(response, key)),
-          });
-        return mistralChoices(
-          yield* HttpClientResponse.schemaBodyJson(MistralCatalog)(response).pipe(
-            Effect.mapError(unavailable),
-          ),
-        );
-      }).pipe(
+      const unavailable = (fields = {}) =>
+        new CloudSpeechError({ provider: "mistral", reason: "unavailable", ...fields });
+      const result = yield* mistralGet(MISTRAL_MODELS_URL, key, MistralCatalog, unavailable).pipe(
+        Effect.map(mistralChoices),
         Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.fail(unavailable()) }),
         Effect.result,
       );
@@ -624,42 +607,26 @@ export const layer = Layer.effect(
       const previous =
         !refresh && synthesisCached?.fingerprint === fingerprint ? synthesisCached : undefined;
       if (previous && previous.expires > (yield* Clock.currentTimeMillis)) return previous.catalog;
-      const unavailable = (cause?: unknown) =>
-        isSynthesisError(cause)
-          ? cause
-          : new SpeechSynthesisError({ provider: "mistral", reason: "unavailable", cause });
+      const unavailable = (fields = {}) =>
+        new SpeechSynthesisError({ provider: "mistral", reason: "unavailable", ...fields });
       const catalog = yield* Effect.gen(function* () {
-        const response = yield* execute(
-          HttpClientRequest.get("https://api.mistral.ai/v1/models").pipe(authorize("mistral", key)),
-        ).pipe(Effect.mapError(unavailable));
-        if (response.status !== 200)
-          return yield* new SpeechSynthesisError({
-            provider: "mistral",
-            reason: "unavailable",
-            ...(yield* mistralFailure(response, key)),
-          });
-        const modelCatalog = yield* HttpClientResponse.schemaBodyJson(MistralCatalog)(
-          response,
-        ).pipe(Effect.mapError(unavailable));
+        const modelCatalog = yield* mistralGet(
+          MISTRAL_MODELS_URL,
+          key,
+          MistralCatalog,
+          unavailable,
+        );
         const voices = new Map<string, MistralSynthesisCatalog["voices"][number]>();
         let pageToken: string | undefined;
         for (let page = 0; page < 20; page++) {
           const query = new URLSearchParams({ page_size: "100", type: "all" });
           if (pageToken) query.set("page_token", pageToken);
-          const voiceResponse = yield* execute(
-            HttpClientRequest.get(`https://api.mistral.ai/v2/audio/voices?${query}`).pipe(
-              authorize("mistral", key),
-            ),
-          ).pipe(Effect.mapError(unavailable));
-          if (voiceResponse.status !== 200)
-            return yield* new SpeechSynthesisError({
-              provider: "mistral",
-              reason: "unavailable",
-              ...(yield* mistralFailure(voiceResponse, key)),
-            });
-          const voiceCatalog = yield* HttpClientResponse.schemaBodyJson(MistralVoiceCatalog)(
-            voiceResponse,
-          ).pipe(Effect.mapError(unavailable));
+          const voiceCatalog = yield* mistralGet(
+            `https://api.mistral.ai/v2/audio/voices?${query}`,
+            key,
+            MistralVoiceCatalog,
+            unavailable,
+          );
           for (const voice of mistralVoiceChoices(voiceCatalog)) voices.set(voice.id, voice);
           pageToken = voiceCatalog.next_page_token ?? undefined;
           if (!pageToken) break;

@@ -236,8 +236,6 @@ export const forkVibeSession = Effect.fn("VibeAdapter.forkNativeSession")(functi
   client: VibeAppServerClient,
   sourceSessionId: string,
   nativeTurnId: string | undefined,
-  /** This Vibe has no `session/fork`, or not this form of it. */
-  onUnsupported: () => void,
 ) {
   let entryId: string | undefined;
   if (nativeTurnId !== undefined) {
@@ -260,22 +258,7 @@ export const forkVibeSession = Effect.fn("VibeAdapter.forkNativeSession")(functi
   }
   const forked = yield* client
     .sessionFork({ sourceSessionId, ...(entryId === undefined ? {} : { entryId }) })
-    .pipe(
-      Effect.timeout("30 seconds"),
-      Effect.tapError((cause) =>
-        Effect.sync(() => {
-          if (cause._tag !== "VibeAppServerRequestError") return;
-          // `harnessCode` marks a refusal of this one fork, not of the request's shape.
-          const refusal = asRecord(asRecord(cause.cause)?.["data"])?.["harnessCode"];
-          if (
-            cause.code === "method_not_found" ||
-            (cause.code === "invalid_params" && refusal === undefined)
-          )
-            onUnsupported();
-        }),
-      ),
-      Effect.mapError(protocolError),
-    );
+    .pipe(Effect.timeout("30 seconds"), Effect.mapError(protocolError));
   const { session } = forked.state;
   if (session.id === sourceSessionId)
     return yield* adapterError("Vibe returned the source session instead of a fork.");

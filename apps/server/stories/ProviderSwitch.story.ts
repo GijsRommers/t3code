@@ -509,11 +509,6 @@ describe("Spec: Provider Switch & Context Handoff", () => {
           claudeBusy = false;
         }),
         Story.when(Thread.setRuntimeMode(t1, "approval-required")),
-        Story.call(fixedModeClaude.providers.codex.applyRuntimeMode, {
-          threadId: t1,
-          runtimeMode: "approval-required",
-        }),
-        Story.succeed(fixedModeClaude.providers.codex.applyRuntimeMode),
         Story.projection(t1, (p) => assert.equal(p.thread.runtimeMode, "approval-required")),
         Story.emit(Provider.turnCompleted(t1)),
         Story.runs(t1, ["completed", "completed"]),

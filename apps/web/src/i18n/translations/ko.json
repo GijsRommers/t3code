@@ -4124,7 +4124,7 @@
   "f43fa890850a3e27": "꺼짐",
   "2354a8fa6832f30f": ["T3 Code 에이전트에서 ", ["server"], " 다시 켜기"],
   "6e033e6754f40bdd": "켜기",
-  "586baddf79dc1c6f": "에이전트 자체 설정에 있는 서버입니다. 추가하면 원본 파일을 바꾸지 않고 T3 Code로 복사합니다. 끄면 T3 Code에서 Claude, Codex, Mistral Vibe가 불러오지 않습니다. 다른 에이전트는 계속 불러옵니다.",
+  "871c4d2ef9412bb1": "Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.",
   "03266c0790a8be16": [["server"], "에 로그인했습니다"],
   "f52e87345a345e4a": [["server"], " 서버는 T3 Code에서 로그인해야 합니다"],
   "40444c5493b45927": "에이전트가 이 서버를 사용하려면 로그인이 필요합니다. 브라우저에서 로그인을 완료하세요.",

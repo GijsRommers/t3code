@@ -45,18 +45,9 @@ const goal = {
   objectiveRevision: 1,
   objective: "Fix the tests",
   status: "active",
-  statusReason: null,
   tokenBudget: null,
   tokensUsed: 120,
   timeUsedSeconds: 3,
-  createdAt: 1000,
-  updatedAt: 2000,
-  cost: {
-    amountUsd: 1.25,
-    isPartial: false,
-    models: [{ model: "mistral-large", amountUsd: 1.25 }],
-  },
-  costBudgetUsd: 2.0,
 };
 const serverLine = (input: Queue.Enqueue<Uint8Array>, payload: unknown) =>
   Queue.offer(input, encoder.encode(`${JSON.stringify(payload)}\n`));

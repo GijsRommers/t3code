@@ -65,12 +65,12 @@ import {
   latestResultCompletedAt,
   isDeliveredProviderTurn,
   isDelegatedAppThread,
-  canStopNativeSubagent,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   OrchestrationV2Command,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  canStopNativeSubagent,
   isIntermediateCheckpointBaseline,
   repositoryRewindCheckpoint,
   parseGoalCommand,
@@ -7147,11 +7147,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
-    // The two effects below are queued even while no session is live: they run after any in-flight
-    // turn start publishes one.
+    // Only Vibe takes a new mode while a turn runs; the others get it with their next turn.
     if (
       command.type === "thread.runtime-mode.set" &&
-      updatedThread.runtimeMode !== thread.runtimeMode
+      updatedThread.runtimeMode !== thread.runtimeMode &&
+      Option.exists(
+        yield* Effect.option(providerAdapters.get(thread.providerInstanceId)),
+        ({ driver }) => driver === "vibe",
+      )
     ) {
       yield* Ref.update(effects, (existing) => [
         ...existing,
@@ -7164,6 +7167,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
     }
 
+    // Queued even while no session is live: it runs after any in-flight turn start publishes one.
     if (
       (command.type === "thread.metadata.update" ||
         command.type === "thread.title.regeneration.complete") &&

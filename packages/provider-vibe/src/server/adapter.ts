@@ -31,7 +31,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -212,10 +211,7 @@ const isTurnTerminalNotification = (method: string) =>
 
 interface AdoptionEvent {
   readonly replay: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
-  readonly sessionId?: string | undefined;
   readonly startedTurnId?: string | undefined;
-  readonly historyEntryId?: string | undefined;
-  readonly eventId?: number | undefined;
   readonly cancel?: Effect.Effect<boolean>;
   readonly recover?: (sessionId: string) => Effect.Effect<void>;
 }
@@ -223,7 +219,6 @@ interface AdoptionEvent {
 interface ThreadAdoption {
   readonly notifications: AdoptionEvent[];
   unconfirmedOpen?: "timeout" | "interrupted" | "unconfirmed";
-  historyUnconfirmed?: true;
   snapshot?: {
     readonly state: VibeAppServer.PublicSessionState;
     readonly watermark: number | undefined;
@@ -277,7 +272,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 ) {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
-  const random = yield* SecureRandom.SecureRandom;
 
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -286,10 +280,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
   // Vibe refuses to fork a session another process holds, so the holder has to do it.
   const openConnections = new Set<VibeConnection>();
-  // Optimistic until a process reports its version; a refused fork falls back to a handoff.
-  let nativeFork: { readonly version?: string; readonly supported: boolean } = { supported: true };
-  const capabilities = () =>
-    nativeFork.supported ? VibeProviderCapabilities : VibeHandoffForkCapabilities;
+  // Optimistic until a process reports its protocol; Vibe before 3.2.2 forks through a handoff.
+  let nativeFork = true;
+  const capabilities = () => (nativeFork ? VibeProviderCapabilities : VibeHandoffForkCapabilities);
 
   const openSession = Effect.fn("VibeAdapter.openSession")(function* (
     input: ProviderAdapter.ProviderAdapterOpenSessionInput,
@@ -328,18 +321,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
       const { client, registeredClientHooks, protocolVersion } = spawned;
-      if (
-        interactive &&
-        (protocolVersion !== 1 ||
-          !goalHooks.every((hook) => registeredClientHooks?.includes(hook.id)))
-      ) {
+      if (interactive && !goalHooks.every((hook) => registeredClientHooks?.includes(hook.id))) {
         return yield* adapterError(
           "Vibe did not register the required goal hooks. Update Vibe and try again.",
         );
       }
-      const { version } = spawned.serverInfo;
-      if (nativeFork.version !== version)
-        nativeFork = { version, supported: protocolVersion === 1 };
+      nativeFork = protocolVersion === 1;
       return {
         client,
         canInspectStoredSession: protocolVersion === 1,
@@ -562,7 +549,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             },
           });
         }
-        if (turnItem?.type === "command_execution" && turnItem.completedAt === null) {
+        // Output streams only while the command's turn runs. A turn's end finishes its commands,
+        // and a late copy of one Vibe left open must not start its output again.
+        if (
+          turnItem?.type === "command_execution" &&
+          turnItem.completedAt === null &&
+          observed?.turn.completedAt === null
+        ) {
           yield* Effect.forEach(runningCommandEvents(turnItem, entry, update), emit, {
             discard: true,
           });
@@ -755,12 +748,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const hasLiveChild = () =>
       subagents.hasLiveSession() ||
       [...requests.pending.values()].some(({ sessionId }) => sessionId !== sessionIdOf());
-    const historyNotificationEntryId = (method: string, record: Record<string, unknown>) =>
-      method === "history/entryUpdated"
-        ? nonEmpty(record["entryId"])
-        : method === "history/entryAdded"
-          ? nonEmpty(asRecord(record["entry"])?.["id"])
-          : undefined;
 
     const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
     const runPromptSampler = makeLatestPromptSampler(
@@ -1368,7 +1355,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return;
       }
       const eventId = record["eventId"];
-      const historyEntryId = historyNotificationEntryId(method, record);
+      const historyEntryId =
+        method === "history/entryUpdated"
+          ? nonEmpty(record["entryId"])
+          : method === "history/entryAdded"
+            ? nonEmpty(asRecord(record["entry"])?.["id"])
+            : undefined;
       const historyEventId = !childSession && typeof eventId === "number" ? eventId : undefined;
       const projectedEventId =
         historyEntryId === undefined ? undefined : history.eventId(historyEntryId);
@@ -1384,7 +1376,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (method === "history/entryAdded") {
         const entry = asRecord(record["entry"]);
         if (!entry || !state.thread) return;
-        const nativeItemId = nonEmpty(entry["id"]) ?? `${method}:${yield* random.uuidV4()}`;
+        const nativeItemId = nonEmpty(entry["id"]);
+        if (!nativeItemId) return;
         const previous = history.entries.get(nativeItemId);
         history.remember(nativeItemId, entry, historyEventId);
         wakes.read(entry);
@@ -1452,11 +1445,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const record = asRecord(params) ?? {};
         state.adoptingThread.push({
           replay: projection,
-          sessionId: nonEmpty(record["sessionId"]),
           startedTurnId:
             method === "turn/started" ? nonEmpty(asRecord(record["turn"])?.["id"]) : undefined,
-          historyEntryId: historyNotificationEntryId(method, record),
-          eventId: typeof record["eventId"] === "number" ? record["eventId"] : undefined,
           recover: (sessionId) => recoverNotification(sessionId, method, params),
         });
         return Effect.void;
@@ -1856,73 +1846,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           VibeAppServer.TERMINAL_TURN_STATUSES.some((status) => status === turn.status),
       );
 
-    const reconcileAdoptionHistory = Effect.fn("VibeAdapter.reconcileAdoptionHistory")(function* (
-      sessionId: string,
-      snapshot: NonNullable<ThreadAdoption["snapshot"]>,
-      notifications: ReadonlyArray<AdoptionEvent>,
-    ) {
-      const covered = new Set<AdoptionEvent>();
-      if (snapshot.watermark !== undefined) return Option.some({ ...snapshot, covered });
-      const historyIds = (state: VibeAppServer.PublicSessionState) =>
-        new Set((state.history ?? []).map((item) => nonEmpty(asRecord(item)?.["id"])));
-      const belongsToHistory = (event: AdoptionEvent, ids: ReadonlySet<string | undefined>) =>
-        event.historyEntryId !== undefined &&
-        ids.has(event.historyEntryId) &&
-        (event.sessionId === undefined || event.sessionId === sessionId);
-      const originalIds = historyIds(snapshot.state);
-      const beforeRead = notifications.length;
-      const overlap = notifications.filter((event) => belongsToHistory(event, originalIds));
-      if (overlap.length === 0) return Option.some({ ...snapshot, covered });
-
-      // Events already received when we request a fresh snapshot precede that read.
-      const current = yield* connection.client
-        .sessionRead({ sessionId, history: { limit: 500 }, turns: { limit: 500 } })
-        .pipe(
-          Effect.timeoutOption("5 seconds"),
-          Effect.orElseSucceed(Option.none),
-          Effect.interruptible,
-        );
-      if (Option.isNone(current) || current.value.state.session.id !== sessionId)
-        return Option.none();
-      const watermark = current.value.state.eventId ?? current.value.lastEventId;
-      const confirmedIds = historyIds(current.value.state);
-      if (
-        overlap.some((event) => !confirmedIds.has(event.historyEntryId)) ||
-        notifications
-          .slice(beforeRead)
-          .some(
-            (event) =>
-              belongsToHistory(event, confirmedIds) &&
-              (watermark === undefined || event.eventId === undefined),
-          )
-      )
-        return Option.none();
-      for (const event of notifications.slice(0, beforeRead)) {
-        if (belongsToHistory(event, confirmedIds)) covered.add(event);
-      }
-      return Option.some({ state: current.value.state, watermark, covered });
-    });
-
     const recoverFailedAdoption = Effect.fn("VibeAdapter.recoverFailedAdoption")(function* (
       sessionId: string,
       adoption: ThreadAdoption,
     ) {
       const activeTurn = state.activeTurn;
-      let snapshot = adoption.snapshot;
-      const terminalSnapshot = trackedTerminalTurn(snapshot?.state.turns ?? []);
-      let covered: ReadonlySet<AdoptionEvent> = new Set();
-      if (activeTurn && snapshot && terminalSnapshot && snapshot.watermark === undefined) {
-        const current = yield* reconcileAdoptionHistory(
-          sessionId,
-          snapshot,
-          adoption.notifications,
-        );
-        if (Option.isNone(current) || !trackedTerminalTurn(current.value.state.turns ?? []))
-          return false;
-        snapshot = current.value;
-        covered = current.value.covered;
-      }
-      if (activeTurn && snapshot && (snapshot.watermark !== undefined || terminalSnapshot)) {
+      const { snapshot } = adoption;
+      if (activeTurn && snapshot) {
         for (const [entryId, entry] of vibeHistoryEntries(snapshot.state.history)) {
           if (entry["turnId"] !== activeTurn.nativeTurnId) continue;
           const previous = history.entries.get(entryId);
@@ -1931,7 +1861,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         }
       }
       for (const event of adoption.notifications) {
-        if (covered.has(event)) continue;
         yield* event.recover?.(sessionId) ?? Effect.void;
       }
       const settled = trackedTerminalTurn(snapshot?.state.turns ?? []);
@@ -1940,7 +1869,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         yield* onNotification("turn/completed", { sessionId, turn: settled });
       }
       state.adoptingThread = undefined;
-      return true;
     });
 
     // A session that is live in a Vibe process keeps the MCP servers it opened with, whatever a
@@ -2218,16 +2146,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         Option.isSome(nativeCheckout) &&
         checkout.value === nativeCheckout.value;
       const updatedAt = yield* DateTime.now;
-      const reconciled = yield* reconcileAdoptionHistory(
-        nativeThreadId,
-        initialSnapshot,
-        adoption.notifications,
-      );
-      if (Option.isNone(reconciled)) {
-        adoption.historyUnconfirmed = true;
-        return yield* unconfirmed("Could not reconcile the resumed Vibe history.");
-      }
-      const { state: nativeState, watermark, covered } = reconciled.value;
+      const { state: nativeState, watermark } = initialSnapshot;
       const nativeTurns = nativeState.turns ?? [];
       if (!sameNativeSession) {
         for (const requestId of requests.pending.keys()) {
@@ -2350,15 +2269,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (settledTurn && event.startedTurnId && event.startedTurnId !== settledTurn.id) {
           yield* settleTrackedTurn;
         }
-        if (!covered.has(event)) yield* event.replay;
+        yield* event.replay;
         replayed++;
       }
       if (settledTurn) {
         yield* settleTrackedTurn;
         // Settling the snapshot can suspend while the reader buffers more events.
         for (; replayed < adoption.notifications.length; replayed++) {
-          const event = adoption.notifications[replayed]!;
-          if (!covered.has(event)) yield* event.replay;
+          yield* adoption.notifications[replayed]!.replay;
         }
       }
       attached.attachedSessionId = nativeThreadId;
@@ -2403,9 +2321,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 return;
               }
               const sessionId = connection.unreconciledSessionId;
-              const recovered =
-                !adoption.historyUnconfirmed &&
-                (sessionId === undefined || (yield* recoverFailedAdoption(sessionId, adoption)));
+              if (sessionId !== undefined) yield* recoverFailedAdoption(sessionId, adoption);
               state.adoptingThread = undefined;
               const outcomes = yield* Effect.forEach(
                 adoption.notifications,
@@ -2424,20 +2340,18 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 yield* retireConnection(connection);
                 return;
               }
-              if (!recovered || unresolvedOpen || outcomes.some((settled) => !settled)) {
+              if (unresolvedOpen || outcomes.some((settled) => !settled)) {
                 yield* retireConnection(connection);
                 yield* Deferred.fail(
                   termination,
                   adapterError(
-                    !recovered
-                      ? "Could not reconcile final output from the Vibe session."
-                      : unresolvedOpen
-                        ? adoption.unconfirmedOpen === "timeout"
-                          ? "Timed out recovering the Vibe session."
-                          : adoption.unconfirmedOpen === "interrupted"
-                            ? "Could not recover the Vibe session after an interrupted open."
-                            : "Could not confirm the Vibe session opened."
-                        : "Could not cancel a pending Vibe callback during session recovery.",
+                    unresolvedOpen
+                      ? adoption.unconfirmedOpen === "timeout"
+                        ? "Timed out recovering the Vibe session."
+                        : adoption.unconfirmedOpen === "interrupted"
+                          ? "Could not recover the Vibe session after an interrupted open."
+                          : "Could not confirm the Vibe session opened."
+                      : "Could not cancel a pending Vibe callback during session recovery.",
                   ),
                 );
               }
@@ -3562,8 +3476,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           [...openConnections].find(
             (open) => !open.closing && open.attachedSessionId === sourceSessionId,
           ) ?? connection;
-        if (!nativeFork.supported)
-          return yield* adapterError("This Vibe version cannot fork sessions.");
+        if (!nativeFork) return yield* adapterError("This Vibe version cannot fork sessions.");
 
         const runtimePolicy = forkInput.runtimePolicy ?? input.runtimePolicy;
         const targetCwd = yield* fileSystem
@@ -3576,9 +3489,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 Effect.map((real) => real === targetCwd),
                 Effect.orElseSucceed(() => false),
               );
-        const forked = yield* forkVibeSession(holder.client, sourceSessionId, nativeTurnId, () => {
-          nativeFork = { ...nativeFork, supported: false };
-        });
+        const forked = yield* forkVibeSession(holder.client, sourceSessionId, nativeTurnId);
         return yield* Effect.gen(function* () {
           // Vibe pins a fork to its source's folder, whatever `cwd` the fork or resume asks for.
           if (!(yield* inTargetCwd(forked.cwd))) {
@@ -3732,7 +3643,6 @@ export type VibeAdapterEnv =
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path
-  | SecureRandom.SecureRandom
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ProviderHost.ProviderHost;

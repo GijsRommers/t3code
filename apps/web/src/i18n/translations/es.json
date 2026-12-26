@@ -4812,7 +4812,7 @@
   "f43fa890850a3e27": "Desactivado",
   "2354a8fa6832f30f": ["Volver a activar ", ["server"], " para los agentes en T3 Code"],
   "6e033e6754f40bdd": "Activar",
-  "586baddf79dc1c6f": "Servidores de la configuración propia de tus agentes. Añadir uno lo copia a T3 Code sin cambiar sus archivos. Al desactivar uno, Claude, Codex y Mistral Vibe dejan de cargarlo en T3 Code. Los demás agentes siguen haciéndolo.",
+  "871c4d2ef9412bb1": "Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.",
   "03266c0790a8be16": ["Sesión iniciada en ", ["server"]],
   "f52e87345a345e4a": [["server"], " necesita un inicio de sesión en T3 Code"],
   "40444c5493b45927": "El agente necesita este inicio de sesión para usar el servidor. Lo terminarás en tu navegador.",

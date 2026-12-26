@@ -4886,7 +4886,7 @@
   "f43fa890850a3e27": "オフ",
   "2354a8fa6832f30f": ["T3 Code のエージェントで ", ["server"], " を再びオンにする"],
   "6e033e6754f40bdd": "オンにする",
-  "586baddf79dc1c6f": "各エージェントの設定ファイルにあるサーバーです。追加すると元のファイルを変えずに T3 Code へコピーします。オフにすると、T3 Code では Claude、Codex、Mistral Vibe が読み込まなくなります。ほかのエージェントは引き続き読み込みます。",
+  "871c4d2ef9412bb1": "Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.",
   "03266c0790a8be16": [["server"], " にサインインしました"],
   "f52e87345a345e4a": [["server"], " は T3 Code でのサインインが必要です"],
   "40444c5493b45927": "エージェントがこのサーバーを使うにはサインインが必要です。ブラウザでサインインを完了してください。",

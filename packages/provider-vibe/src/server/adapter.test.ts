@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import {
   MessageId,
   NodeId,
@@ -14,15 +15,18 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { VibeSettings } from "../settings.ts";
 import { makeVibeAdapter } from "./adapter.ts";
@@ -175,6 +179,59 @@ const openFakeVibe = Effect.fn("openFakeVibe")(function* (reply?: FakeReplier) {
 const describeVibe = it.layer(layerTest, { buildPerTest: true });
 
 describeVibe("Vibe adapter against an in-memory app-server", (it) => {
+  it.effect("waits for Vibe to describe images before it accepts a message", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) =>
+        method === "turn/start" || method === "turn/steer" ? { noReply: true } : undefined,
+      );
+      const answerLate = Effect.fn("answerLate")(function* <E>(
+        call: Fiber.Fiber<unknown, E>,
+        method: string,
+        result: unknown,
+      ) {
+        yield* vibe.takeRequest(method);
+        yield* TestClock.adjust("30 seconds");
+        expect(call.pollUnsafe()).toBeUndefined();
+        yield* vibe.send({
+          id: vibe.seenRequests.find((request) => request.method === method)?.id,
+          result,
+        });
+        yield* Fiber.join(call);
+      });
+      const host = yield* ProviderHost.ProviderHost;
+      const fs = yield* FileSystem.FileSystem;
+      const image = {
+        type: "image" as const,
+        id: ChatAttachmentId.make("photo"),
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      };
+      yield* fs.writeFile(host.resolveAttachmentPath(image)!, new Uint8Array([1, 2, 3]));
+      const input = vibe.turnInput(1);
+      const message = { ...input.message, attachments: [image] };
+
+      const start = yield* vibe.runtime
+        .startTurn({ ...input, message })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* answerLate(start, "turn/start", {
+        turn: { id: "turn-1", sessionId: "native-session", status: "in_progress" },
+      });
+      const { providerTurn } = yield* vibe.takeEvent("provider_turn.updated");
+
+      const steer = yield* vibe.runtime
+        .steerTurn({
+          threadId: vibe.threadId,
+          runId: input.runId,
+          providerThread: vibe.providerThread,
+          providerTurnId: providerTurn.id,
+          message: { ...message, messageId: MessageId.make("steer") },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* answerLate(steer, "turn/steer", { accepted: true });
+    }),
+  );
+
   it.effect("publishes a question card, returns the answer, and resolves the card", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe();

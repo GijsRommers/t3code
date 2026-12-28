@@ -12,6 +12,7 @@ const decodeMessage = Schema.decodeSync(
 );
 
 type FakeReply =
+  | { readonly noReply: true }
   | { readonly result: unknown }
   | { readonly error: { readonly code: string; readonly message: string } };
 
@@ -30,7 +31,7 @@ export const makeFakeVibeAppServer = Effect.fn("makeFakeVibeAppServer")(function
     readonly method: string;
     readonly params: Record<string, unknown>;
   }>();
-  const seenRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const seenRequests: Array<{ id: unknown; method: string; params: Record<string, unknown> }> = [];
   const encoder = new TextEncoder();
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -67,14 +68,14 @@ export const makeFakeVibeAppServer = Effect.fn("makeFakeVibeAppServer")(function
               }
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
-              seenRequests.push({ method, params });
+              seenRequests.push({ id: message["id"], method, params });
               if (method === "session/start" || method === "session/resume") {
                 agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
               }
               yield* Queue.offer(requests, { method, params });
               const custom = reply(method, params);
               if (custom !== undefined) {
-                yield* sendToProcess({ id: message["id"], ...custom });
+                if (!("noReply" in custom)) yield* sendToProcess({ id: message["id"], ...custom });
                 continue;
               }
               let result: unknown = {};

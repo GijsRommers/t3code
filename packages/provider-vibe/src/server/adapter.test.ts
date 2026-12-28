@@ -340,6 +340,31 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
     }),
   );
 
+  it.effect.each([
+    ["model_unauthorized", { reason: "rejected" }, "console.mistral.ai/api-keys"],
+    ["model_billing_denied", { httpStatus: 402 }, "organization/billing"],
+    ["model_stream_failed", { httpStatus: 503 }, "HTTP 503"],
+  ] as const)("says why a manual compaction failed (%s)", ([reason, details, message]) =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) =>
+        method === "session/compact"
+          ? {
+              error: {
+                code: "compaction_failed",
+                message: `Context compaction failed: ${reason}`,
+                data: { reason, details },
+              },
+            }
+          : undefined,
+      );
+      yield* vibe.runtime.compactThread!(vibe.turnInput(1));
+      expect(yield* vibe.takeEvent("turn.terminal")).toMatchObject({
+        status: "failed",
+        failure: { message: expect.stringContaining(message) },
+      });
+    }),
+  );
+
   it.effect("requires Vibe to confirm Full Access", () =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(

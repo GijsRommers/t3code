@@ -13,7 +13,9 @@ const decodeMessage = Schema.decodeSync(
 
 type FakeReply =
   | { readonly result: unknown }
-  | { readonly error: { readonly code: string; readonly message: string } };
+  | {
+      readonly error: { readonly code: string; readonly message: string; readonly data?: unknown };
+    };
 
 /** Answers a request; undefined leaves it to the fake's own defaults. */
 export type FakeReplier = (

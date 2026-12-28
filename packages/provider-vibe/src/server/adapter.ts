@@ -179,13 +179,8 @@ interface VibeConnection {
   toolsFingerprint: string | undefined;
 }
 
-const readSession = (
-  client: VibeClient,
-  input: Parameters<VibeClient["sessionRead"]>[0],
-): Effect.Effect<
-  Effect.Success<ReturnType<VibeClient["sessionRead"]>>,
-  ProviderAdapter.ProviderAdapterProtocolError
-> => client.sessionRead(input).pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+const readSession = (client: VibeClient, input: Parameters<VibeClient["sessionRead"]>[0]) =>
+  client.sessionRead(input).pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
 
 /** The answer, or none when Vibe refuses or takes too long. */
 const answerWithin =
@@ -640,6 +635,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const instructions = makeVibeTurnInstructions();
     const steerReceipts = makeVibeSteerReceipts();
     let chain: GoalChain | undefined;
+    const isActiveGoal = (owner: GoalChain) => chain === owner && !owner.stopping && !owner.waiting;
+    const isActiveGoalTurn = (owner: GoalChain, turnId: string) =>
+      isActiveGoal(owner) && owner.turnId === turnId;
+
     let activating: Deferred.Deferred<void> | undefined;
     let goalReadVersion = 0;
     const projectGoal = Effect.fnUntraced(function* (goal: VibeAppServer.PublicGoal | null) {
@@ -1295,7 +1294,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             return path === "/goal" || (typeof path === "string" && path.startsWith("/goal/"));
           })
         ) {
-          yield* refreshGoal(owner, () => chain === owner && !owner.waiting && !owner.stopping);
+          yield* refreshGoal(owner, () => isActiveGoal(owner));
         }
         return;
       }
@@ -1505,7 +1504,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       )
         return deny;
       if (kind !== "pre_agent") {
-        if (owner.turnId !== turnId || state.activeTurn?.nativeTurnId !== turnId || owner.waiting)
+        if (!isActiveGoalTurn(owner, turnId) || state.activeTurn?.nativeTurnId !== turnId)
           return deny;
         const live = yield* owner.client.sessionRead({
           sessionId: owner.sessionId,
@@ -1529,11 +1528,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           goal.objectiveRevision === owner.goal.objectiveRevision &&
           goal.objective === owner.goal.objective &&
           (goal.status === "complete" || goal.status === "blocked");
-        return chain === owner &&
-          !owner.stopping &&
-          owner.turnId === turnId &&
-          !owner.waiting &&
-          (sameGoal(owner.goal, goal) || finalReport)
+        return isActiveGoalTurn(owner, turnId) && (sameGoal(owner.goal, goal) || finalReport)
           ? { decision: "allow" }
           : deny;
       }
@@ -3012,8 +3007,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           if (
             !owner ||
             !turnId ||
-            owner.stopping ||
-            owner.waiting ||
+            !isActiveGoal(owner) ||
             owner.sessionId !== sessionId ||
             owner.client !== connection.client ||
             state.activeTurn?.providerTurn.id !== runtimeRequest.providerTurnId
@@ -3025,10 +3019,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             turns: { limit: 10 },
           });
           if (
-            chain !== owner ||
-            owner.stopping ||
-            owner.turnId !== turnId ||
-            owner.waiting ||
+            !isActiveGoalTurn(owner, turnId) ||
             requests.pending.get(responseInput.requestId) !== pending ||
             state.deferredTerminals.has(turnId) ||
             (pending.turnItem.type === "approval_request" && !pending.turnItem.options) ||

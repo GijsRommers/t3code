@@ -131,7 +131,7 @@ import {
 } from "./errors.ts";
 import { vibeMcpServers, vibeToolsEnvironment } from "./sessionTools.ts";
 
-export interface VibeAdapterOptions {
+interface VibeAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: VibeSettings;
   readonly environment: NodeJS.ProcessEnv;

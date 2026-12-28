@@ -251,16 +251,16 @@ const decode =
       ),
     );
 
-export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make")(function* (
+const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make")(function* (
   stdio: Stdio.Stdio,
-  processExit?: Effect.Effect<VibeError.VibeAppServerError>,
+  processExit: Effect.Effect<VibeError.VibeAppServerError>,
 ) {
   let unknownRequestHandler: ServerRequestHandler | undefined;
   let unknownNotificationHandler: ServerNotificationHandler | undefined;
 
   const protocol = yield* VibeProtocol.makeVibeAppServerProtocol({
     stdio,
-    ...(processExit === undefined ? {} : { processExit }),
+    processExit,
     onNotification: (notification) =>
       unknownNotificationHandler?.(notification.method, notification.params ?? {}) ?? Effect.void,
     onRequest: (request) =>

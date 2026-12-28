@@ -31,7 +31,7 @@ export interface VibeSession {
   readonly updatedAtMs: number;
 }
 
-export interface VibeSessionMessage {
+interface VibeSessionMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly createdAtMs: number;

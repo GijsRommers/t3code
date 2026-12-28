@@ -16,7 +16,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { MISTRAL_USAGE_URL, VIBE_USAGE_LIMIT_CODE } from "@t3tools/shared/usageLimits";
 
 // A retry needs every exhausted window to reopen. A missing reset still blocks usage.
-export function exhaustedVibeAllowance(limits: ServerProviderUsageLimits | undefined, now: number) {
+function exhaustedVibeAllowance(limits: ServerProviderUsageLimits | undefined, now: number) {
   let resetAt: string | undefined;
   for (const window of limits?.windows ?? []) {
     if (window.overageAllowed || window.usedPercent < 100) continue;

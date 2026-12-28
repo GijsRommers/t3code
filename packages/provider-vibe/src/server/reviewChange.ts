@@ -9,7 +9,7 @@ const MAX_PATCH_CHARS = 160_000;
 const MAX_FILE_PATCH_CHARS = 16_000;
 const MAX_LIST_CHARS = 20_000;
 
-export class VibeReviewChangeError extends Schema.TaggedError<VibeReviewChangeError>()(
+class VibeReviewChangeError extends Schema.TaggedError<VibeReviewChangeError>()(
   "VibeReviewChangeError",
   { command: Schema.String, exitCode: Schema.Number },
 ) {

@@ -25,7 +25,7 @@ import * as Schema from "effect/Schema";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
 
-export const VIBE_PYPI_PACKAGE_NAME = "mistral-vibe";
+const VIBE_PYPI_PACKAGE_NAME = "mistral-vibe";
 
 // Only uv's plain registry install is compared against the public PyPI release.
 // A different requirement or persisted resolver options leave the install manual.

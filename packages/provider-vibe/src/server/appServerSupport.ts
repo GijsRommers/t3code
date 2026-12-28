@@ -111,7 +111,7 @@ export class VibeSignInRequiredError extends Schema.TaggedError<VibeSignInRequir
   }
 }
 
-export class VibeFullAccessUnavailableError extends Schema.TaggedError<VibeFullAccessUnavailableError>()(
+class VibeFullAccessUnavailableError extends Schema.TaggedError<VibeFullAccessUnavailableError>()(
   "VibeFullAccessUnavailableError",
   {},
 ) {
@@ -140,7 +140,7 @@ export class VibeModeUnavailableError extends Schema.TaggedError<VibeModeUnavail
   }
 }
 
-export class VibeModelUnavailableError extends Schema.TaggedError<VibeModelUnavailableError>()(
+class VibeModelUnavailableError extends Schema.TaggedError<VibeModelUnavailableError>()(
   "VibeModelUnavailableError",
   {
     model: Schema.String,

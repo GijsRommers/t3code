@@ -54,13 +54,13 @@ const decodeRpcMessageSchema = Schema.decodeUnknownOption(
   Schema.Union([RpcRequest, RpcNotification, RpcSuccess, RpcFailure]),
 );
 
-export type JsonRpcRequest = typeof RpcRequest.Type;
+type JsonRpcRequest = typeof RpcRequest.Type;
 type JsonRpcNotification = typeof RpcNotification.Type;
 type JsonRpcSuccess = typeof RpcSuccess.Type;
 type JsonRpcFailure = typeof RpcFailure.Type;
 type JsonRpcMessage = JsonRpcRequest | JsonRpcNotification | JsonRpcSuccess | JsonRpcFailure;
 
-export const isJsonRpcRequest = (message: JsonRpcMessage): message is JsonRpcRequest =>
+const isJsonRpcRequest = (message: JsonRpcMessage): message is JsonRpcRequest =>
   "method" in message && "id" in message;
 
 const isJsonRpcNotification = (message: JsonRpcMessage): message is JsonRpcNotification =>
@@ -71,19 +71,18 @@ const isJsonRpcSuccess = (message: JsonRpcMessage): message is JsonRpcSuccess =>
 
 const isJsonRpcFailure = (message: JsonRpcMessage): message is JsonRpcFailure => "error" in message;
 
-export interface VibeAppServerProtocolOptions {
+interface VibeAppServerProtocolOptions {
   readonly stdio: Stdio.Stdio;
-  readonly maxFrameChars?: number;
   readonly onRequest: (
     request: JsonRpcRequest,
   ) => Effect.Effect<unknown, VibeError.VibeAppServerError>;
   readonly onNotification: (
     notification: JsonRpcNotification,
   ) => Effect.Effect<void, VibeError.VibeAppServerError>;
-  readonly processExit?: Effect.Effect<VibeError.VibeAppServerError>;
+  readonly processExit: Effect.Effect<VibeError.VibeAppServerError>;
 }
 
-export interface VibeAppServerProtocol {
+interface VibeAppServerProtocol {
   readonly request: (
     method: string,
     params?: unknown,
@@ -118,9 +117,6 @@ function parseLine(line: string): Record<string, unknown> | undefined {
     return undefined;
   }
 }
-
-export const parseJsonRpcLine = (line: string): JsonRpcMessage | undefined =>
-  Option.getOrUndefined(decodeRpcMessage(parseLine(line)));
 
 export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/protocol.make")(
   function* (
@@ -175,9 +171,7 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
         );
       }).pipe(Effect.uninterruptible);
 
-    if (options.processExit) {
-      yield* options.processExit.pipe(Effect.flatMap(failTermination), Effect.forkScoped);
-    }
+    yield* options.processExit.pipe(Effect.flatMap(failTermination), Effect.forkScoped);
 
     let activeHooks = 0;
     const dispatch = (
@@ -244,7 +238,6 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
 
     // Partial lines survive chunk boundaries: remainder lives outside the per-chunk callback.
     let remainder = "";
-    const maxFrameChars = options.maxFrameChars ?? MAX_RPC_FRAME_CHARS;
     yield* options.stdio.stdin.pipe(
       Stream.decodeText(),
       Stream.runForEach(
@@ -253,7 +246,7 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
           while (start < chunk.length) {
             const newline = chunk.indexOf("\n", start);
             const end = newline === -1 ? chunk.length : newline;
-            if (remainder.length + end - start > maxFrameChars) {
+            if (remainder.length + end - start > MAX_RPC_FRAME_CHARS) {
               remainder = "";
               const error = new VibeError.VibeAppServerProtocolError({
                 detail: "Vibe app-server response exceeded the frame size limit.",

@@ -186,7 +186,9 @@ const make = Effect.gen(function* () {
       if (id === null) return undefined;
       // Vibe's list holds models from the user's own config, so its models go by "Vibe".
       const named =
-        wrappedFamilyOf(driver, id) === "vibe" ? { slug: "vibe", name: "Vibe" } : resolveModel(id);
+        wrappedFamilyOf(driver, id) === "vibe"
+          ? { slug: "vibe", name: "Vibe" }
+          : resolveModel(id, driver);
       if (!named) return undefined;
       const known = modelIndexes.get(named.name);
       if (known !== undefined) return known;
@@ -325,6 +327,7 @@ const make = Effect.gen(function* () {
       ...(spend === undefined ? {} : { spend }),
       threads: Array.from(threads.keys()),
       models,
+      namesRetired: 1,
     } satisfies WrappedHistory;
   });
 

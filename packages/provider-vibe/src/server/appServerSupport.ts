@@ -271,12 +271,24 @@ export const isUntrustedVibeFolder = Effect.fn("VibeAppServer.isUntrustedFolder"
   return asRecord(result)?.["status"] === "untrusted";
 });
 
-export const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
+const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
+
+export const vibeEphemeralSession = (cwd: string, tools: "none" | "review") => ({
+  kind: "ephemeral",
+  agentConfig: {
+    cwd,
+    headless: true,
+    agent: "ask",
+    autoApprove: false,
+    ...(tools === "review" ? { enabledTools: VIBE_REVIEW_TOOLS } : { disabledTools: ["*"] }),
+    trustWorkspace: false,
+  },
+  sessionOnly: true,
+});
 
 export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(function* (
   client: VibeAppServer.VibeAppServerClient,
   sessionId: string,
-  allowed: ReadonlyArray<string>,
 ) {
   const result = yield* client
     .request("runtime/read", { sessionId })
@@ -287,7 +299,7 @@ export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(fu
     runtime?.["bypassToolPermissions"] === false &&
     Array.isArray(tools) &&
     tools.some((tool) => asRecord(tool)?.["name"] === "read_file") &&
-    tools.every((tool) => allowed.includes(nonEmpty(asRecord(tool)?.["name"]) ?? ""))
+    tools.every((tool) => VIBE_REVIEW_TOOLS.includes(nonEmpty(asRecord(tool)?.["name"]) ?? ""))
   );
 });
 

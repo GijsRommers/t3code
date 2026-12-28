@@ -24,6 +24,7 @@ import type { AccountView, ConfigView, VibeAppServerClient } from "@t3tools/vibe
 import {
   DEFAULT_VIBE_MODEL,
   VIBE_DEFAULT_BINARY,
+  vibeEphemeralSession,
   withoutVibeServers,
   withVibeAppServerClient,
 } from "./appServerSupport.ts";
@@ -282,68 +283,55 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
           let account: VibeAccountStatus | undefined;
           let smartApprove: boolean | undefined;
           // `account/read` only answers for a session; an ephemeral one is deleted right after.
-          yield* client
-            .sessionStart({
-              kind: "ephemeral",
-              agentConfig: {
-                cwd: probeCwd,
-                headless: true,
-                agent: "ask",
-                autoApprove: false,
-                disabledTools: ["*"],
-                trustWorkspace: false,
-              },
-              sessionOnly: true,
-            })
-            .pipe(
-              Effect.flatMap(({ state }) =>
-                Effect.gen(function* () {
-                  account = yield* readVibeAccountStatus(client, state.session.id).pipe(
-                    Effect.orElseSucceed(() => undefined),
-                  );
-                  // Vibe fetches its model catalog for a session; before that it lists only its built-in model.
-                  yield* client.sessionReadyWait(state.session.id).pipe(Effect.ignore);
-                  config = yield* client.configRead();
-                  // Vibe rejects this method when it names a session.
-                  const policies = yield* client.request("agents/list", {}).pipe(
-                    Effect.flatMap(
-                      Schema.decodeUnknownEffect(
-                        Schema.Struct({
-                          approvalPolicies: Schema.Array(Schema.Struct({ name: Schema.String })),
-                        }),
-                      ),
+          yield* client.sessionStart(vibeEphemeralSession(probeCwd, "none")).pipe(
+            Effect.flatMap(({ state }) =>
+              Effect.gen(function* () {
+                account = yield* readVibeAccountStatus(client, state.session.id).pipe(
+                  Effect.orElseSucceed(() => undefined),
+                );
+                // Vibe fetches its model catalog for a session; before that it lists only its built-in model.
+                yield* client.sessionReadyWait(state.session.id).pipe(Effect.ignore);
+                config = yield* client.configRead();
+                // Vibe rejects this method when it names a session.
+                const policies = yield* client.request("agents/list", {}).pipe(
+                  Effect.flatMap(
+                    Schema.decodeUnknownEffect(
+                      Schema.Struct({
+                        approvalPolicies: Schema.Array(Schema.Struct({ name: Schema.String })),
+                      }),
                     ),
-                    Effect.timeoutOption("2 seconds"),
-                    Effect.orElseSucceed(Option.none),
-                  );
-                  if (Option.isSome(policies))
-                    smartApprove = policies.value.approvalPolicies.some(
-                      (policy) => policy.name === "smart-approve",
-                    );
-                }).pipe(
-                  Effect.ensuring(
-                    client
-                      .sessionDelete(state.session.id)
-                      .pipe(Effect.timeoutOption("2 seconds"), Effect.ignore),
                   ),
+                  Effect.timeoutOption("2 seconds"),
+                  Effect.orElseSucceed(Option.none),
+                );
+                if (Option.isSome(policies))
+                  smartApprove = policies.value.approvalPolicies.some(
+                    (policy) => policy.name === "smart-approve",
+                  );
+              }).pipe(
+                Effect.ensuring(
+                  client
+                    .sessionDelete(state.session.id)
+                    .pipe(Effect.timeoutOption("2 seconds"), Effect.ignore),
                 ),
               ),
-              // Vibe starts no session without credentials, so the refusal is the account's answer.
-              Effect.catchIf(
-                (error) =>
-                  error._tag === "VibeAppServerRequestError" && error.code === "unauthorized",
-                () =>
-                  Effect.sync(() => {
-                    account = {
-                      auth: authFromAccount({ status: "unauthorized" }),
-                      usageLimits: undefined,
-                    };
-                  }),
-              ),
-              // A cold start fetches the account and catalog; within the 30-second probe limit.
-              Effect.timeoutOption("20 seconds"),
-              Effect.ignore,
-            );
+            ),
+            // Vibe starts no session without credentials, so the refusal is the account's answer.
+            Effect.catchIf(
+              (error) =>
+                error._tag === "VibeAppServerRequestError" && error.code === "unauthorized",
+              () =>
+                Effect.sync(() => {
+                  account = {
+                    auth: authFromAccount({ status: "unauthorized" }),
+                    usageLimits: undefined,
+                  };
+                }),
+            ),
+            // A cold start fetches the account and catalog; within the 30-second probe limit.
+            Effect.timeoutOption("20 seconds"),
+            Effect.ignore,
+          );
           return {
             version,
             smartApprove,

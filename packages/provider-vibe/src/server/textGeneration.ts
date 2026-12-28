@@ -13,7 +13,7 @@ import { TERMINAL_TURN_STATUSES, type VibeAppServerClient } from "@t3tools/vibe-
 import {
   confirmVibeReadOnly,
   isUntrustedVibeFolder,
-  VIBE_REVIEW_TOOLS,
+  vibeEphemeralSession,
   readVibeImageAttachments,
   resolveVibeModelId,
   withoutVibeServers,
@@ -86,18 +86,9 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
               });
             }
             const started = yield* client.sessionStart({
-              kind: "ephemeral",
-              agentConfig: {
-                cwd,
-                headless: true,
-                agent: "ask",
-                autoApprove: false,
-                ...(investigate ? { enabledTools: VIBE_REVIEW_TOOLS } : { disabledTools: ["*"] }),
-                trustWorkspace: false,
-              },
+              ...vibeEphemeralSession(cwd, investigate ? "review" : "none"),
               model: resolveVibeModelId(modelSelection.model),
               ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-              sessionOnly: true,
             });
             const sessionId = started.state.session.id;
             yield* Effect.addFinalizer(() =>
@@ -105,10 +96,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
                 .sessionDelete(sessionId)
                 .pipe(Effect.interruptible, Effect.timeoutOption("2 seconds"), Effect.ignore),
             );
-            if (
-              investigate &&
-              !(yield* confirmVibeReadOnly(client, sessionId, VIBE_REVIEW_TOOLS))
-            ) {
+            if (investigate && !(yield* confirmVibeReadOnly(client, sessionId))) {
               return yield* TextGenerationOperations.investigationUnsupported(operation, "Vibe");
             }
             const { turn } = yield* client.turnStart({

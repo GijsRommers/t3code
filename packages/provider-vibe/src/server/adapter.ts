@@ -212,6 +212,8 @@ interface ThreadAdoption {
   };
 }
 
+type TurnStart = Omit<OrchestrationV2ProviderTurn, "providerThreadId" | "status" | "completedAt">;
+
 interface AdapterState {
   thread: OrchestrationV2ProviderThread | undefined;
   activeTurn:
@@ -943,7 +945,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
 
     const onTurnStarted = Effect.fnUntraced(function* (
       record: Record<string, unknown>,
-      persistedTurn: OrchestrationV2ProviderTurn | undefined,
+      persistedTurn: TurnStart | undefined,
     ) {
       const turn = asRecord(record["turn"]);
       const nativeTurnId = nonEmpty(turn?.["id"]);
@@ -1218,7 +1220,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const onNotification = Effect.fnUntraced(function* (
       method: string,
       params: unknown,
-      persistedTurn?: OrchestrationV2ProviderTurn,
+      persistedTurn?: TurnStart,
       deferredTurn?: AdapterState["activeTurn"],
     ) {
       const record = asRecord(params) ?? {};
@@ -2644,40 +2646,21 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           const startedAt = yield* DateTime.now;
           const nativeTurnId = `${nativeSessionId}:attempt:${turnInput.attemptId}`;
           const itemNativeId = `${nativeTurnId}:compaction`;
-          const persistedTurn: OrchestrationV2ProviderTurn = {
-            id: idAllocator.derive.providerTurn({
-              driver: VIBE_PROVIDER,
-              nativeTurnId,
-            }),
-            providerThreadId: state.thread!.id,
-            nodeId: turnInput.rootNodeId,
-            runAttemptId: turnInput.attemptId,
-            nativeTurnRef: {
-              driver: VIBE_PROVIDER,
-              nativeId: nativeTurnId,
-              strength: "weak",
-            },
-            nativeThreadRef: nativeRef(nativeSessionId),
-            ordinal: turnInput.providerTurnOrdinal,
-            status: "running",
-            startedAt,
-            completedAt: null,
-            model: resolveVibeModelId(turnInput.modelSelection.model),
-          };
           state.starting = turnInput;
           state.manualCompactions.set(nativeTurnId, { itemNativeId });
           yield* onNotification(
             "turn/started",
+            { sessionId: nativeSessionId, turn: { id: nativeTurnId } },
             {
-              sessionId: nativeSessionId,
-              turn: {
-                id: nativeTurnId,
-                sessionId: nativeSessionId,
-                status: "in_progress",
-                startedAt: DateTime.toEpochMillis(startedAt),
-              },
+              id: idAllocator.derive.providerTurn({ driver: VIBE_PROVIDER, nativeTurnId }),
+              nodeId: turnInput.rootNodeId,
+              runAttemptId: turnInput.attemptId,
+              nativeTurnRef: { ...nativeRef(nativeTurnId), strength: "weak" },
+              nativeThreadRef: nativeRef(nativeSessionId),
+              ordinal: turnInput.providerTurnOrdinal,
+              startedAt,
+              model: resolveVibeModelId(turnInput.modelSelection.model),
             },
-            persistedTurn,
           );
           yield* onNotification("history/entryAdded", {
             sessionId: nativeSessionId,

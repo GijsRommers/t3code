@@ -1,4 +1,4 @@
-import { VibeSettings } from "../settings.ts";
+import { VIBE_DEFAULT_BINARY, VibeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -112,7 +112,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
       continuationGroupKey: continuationIdentity.continuationKey,
     });
     const effectiveConfig = { ...config, enabled } satisfies VibeSettings;
-    const canInstall = ["", "vibe-app-server"].includes(config.binaryPath.trim());
+    const canInstall = ["", VIBE_DEFAULT_BINARY].includes(config.binaryPath.trim());
     // Vibe ships as the PyPI package `mistral-vibe`; only an installer proven to own the effective
     // `vibe-app-server` binary (uv's receipt, Homebrew's keg) gets an executable update command.
     const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(

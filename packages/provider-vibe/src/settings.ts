@@ -4,6 +4,7 @@ import { makeBinaryPathSetting, makeProviderSettingsSchema } from "@t3tools/cont
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+export const VIBE_DEFAULT_BINARY = "vibe-app-server";
 export const DEFAULT_VIBE_LOCAL_MODEL_ID = "devstral-small-2";
 
 export const VIBE_MODEL_ENVIRONMENT_VARIABLES = ["VIBE_PROVIDERS", "VIBE_MODELS"] as const;
@@ -16,7 +17,19 @@ export function vibeModelEnvironmentVariableKey(name: string): string {
 
 const AUTO_COMPACT_THRESHOLD_PATTERN = /^(?:|[1-9]\d{4,5}|1000000)$/;
 
-const localModelFieldVisibility = { field: "localModelEnabled", values: ["true"] };
+const localModelField = (title: string, description: string, defaultValue: string) =>
+  TrimmedString.pipe(
+    Schema.withDecodingDefault(Effect.succeed(defaultValue)),
+    Schema.annotateKey({
+      title,
+      description,
+      providerSettingsForm: {
+        placeholder: defaultValue,
+        clearWhenEmpty: "omit",
+        visibleWhen: { field: "localModelEnabled", values: ["true"] },
+      },
+    }),
+  );
 
 export const VibeSettings = makeProviderSettingsSchema(
   {
@@ -24,11 +37,11 @@ export const VibeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
-    binaryPath: makeBinaryPathSetting("vibe-app-server").pipe(
+    binaryPath: makeBinaryPathSetting(VIBE_DEFAULT_BINARY).pipe(
       Schema.annotateKey({
         title: "Command",
         description: "Program to run, as a name or a full path.",
-        providerSettingsForm: { placeholder: "vibe-app-server", clearWhenEmpty: "omit" },
+        providerSettingsForm: { placeholder: VIBE_DEFAULT_BINARY, clearWhenEmpty: "omit" },
       }),
     ),
     localModelEnabled: Schema.Boolean.pipe(
@@ -40,31 +53,15 @@ export const VibeSettings = makeProviderSettingsSchema(
         providerSettingsForm: { control: "switch" },
       }),
     ),
-    localModelBaseUrl: TrimmedString.pipe(
-      Schema.withDecodingDefault(Effect.succeed("http://127.0.0.1:11434/v1")),
-      Schema.annotateKey({
-        title: "Local API URL",
-        description:
-          "OpenAI-compatible endpoint. vLLM commonly uses port 8000; Ollama normally uses port 11434.",
-        providerSettingsForm: {
-          placeholder: "http://127.0.0.1:11434/v1",
-          clearWhenEmpty: "omit",
-          visibleWhen: localModelFieldVisibility,
-        },
-      }),
+    localModelBaseUrl: localModelField(
+      "Local API URL",
+      "OpenAI-compatible endpoint. vLLM commonly uses port 8000; Ollama normally uses port 11434.",
+      "http://127.0.0.1:11434/v1",
     ),
-    localModelId: TrimmedString.pipe(
-      Schema.withDecodingDefault(Effect.succeed(DEFAULT_VIBE_LOCAL_MODEL_ID)),
-      Schema.annotateKey({
-        title: "Local model ID",
-        description:
-          "Model ID exposed by your server, for example mistralai/Devstral-Small-2-24B-Instruct-2512 or an Ollama model name.",
-        providerSettingsForm: {
-          placeholder: DEFAULT_VIBE_LOCAL_MODEL_ID,
-          clearWhenEmpty: "omit",
-          visibleWhen: localModelFieldVisibility,
-        },
-      }),
+    localModelId: localModelField(
+      "Local model ID",
+      "Model ID exposed by your server, for example mistralai/Devstral-Small-2-24B-Instruct-2512 or an Ollama model name.",
+      DEFAULT_VIBE_LOCAL_MODEL_ID,
     ),
     autoCompactThreshold: TrimmedString.check(
       Schema.isPattern(AUTO_COMPACT_THRESHOLD_PATTERN),

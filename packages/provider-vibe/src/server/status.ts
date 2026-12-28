@@ -1,7 +1,11 @@
 import type { ModelCapabilities } from "@t3tools/contracts/model";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProviderAuth, ServerProviderModel } from "@t3tools/contracts/server";
-import { DEFAULT_VIBE_LOCAL_MODEL_ID, type VibeSettings } from "../settings.ts";
+import {
+  DEFAULT_VIBE_LOCAL_MODEL_ID,
+  VIBE_DEFAULT_BINARY,
+  type VibeSettings,
+} from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -23,7 +27,6 @@ import {
 import type { AccountView, ConfigView, VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import {
   DEFAULT_VIBE_MODEL,
-  VIBE_DEFAULT_BINARY,
   vibeEphemeralSession,
   withoutVibeServers,
   withVibeAppServerClient,
@@ -42,28 +45,17 @@ const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [],
 });
 
-const FALLBACK_MODELS: ReadonlyArray<ServerProviderModel> = [
+const fallbackModelsFor = (settings: VibeSettings): ReadonlyArray<ServerProviderModel> => [
   {
-    slug: DEFAULT_VIBE_MODEL,
-    name: "Mistral Large 4",
+    slug: settings.localModelEnabled ? "local" : DEFAULT_VIBE_MODEL,
+    name: settings.localModelEnabled
+      ? settings.localModelId.trim() || DEFAULT_VIBE_LOCAL_MODEL_ID
+      : "Mistral Large 4",
     isCustom: false,
     isDefault: true,
     capabilities: EMPTY_CAPABILITIES,
   },
 ];
-
-const fallbackModelsFor = (settings: VibeSettings): ReadonlyArray<ServerProviderModel> =>
-  settings.localModelEnabled
-    ? [
-        {
-          slug: "local",
-          name: settings.localModelId.trim() || DEFAULT_VIBE_LOCAL_MODEL_ID,
-          isCustom: false,
-          isDefault: true,
-          capabilities: EMPTY_CAPABILITIES,
-        },
-      ]
-    : FALLBACK_MODELS;
 
 const PROBE_TIMEOUT_MS = 30_000;
 
@@ -118,7 +110,7 @@ function buildVibeCapabilities(model: {
 
 function vibeModelsFromConfig(
   config: ConfigView,
-  fallback: ReadonlyArray<ServerProviderModel> = FALLBACK_MODELS,
+  fallback: ReadonlyArray<ServerProviderModel>,
 ): ReadonlyArray<ServerProviderModel> {
   const entries = config.models ?? [];
   if (entries.length === 0) return [...fallback];

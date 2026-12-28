@@ -8,6 +8,7 @@ import {
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   DEFAULT_VIBE_LOCAL_MODEL_ID,
+  VIBE_DEFAULT_BINARY,
   vibeModelEnvironmentVariableKey,
   type VibeSettings,
 } from "../settings.ts";
@@ -30,7 +31,6 @@ import * as VibeAppServer from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
 
 export const VIBE_PROVIDER = ProviderDriverKind.make("vibe");
-export const VIBE_DEFAULT_BINARY = "vibe-app-server";
 
 /**
  * Applies a `history/entryUpdated` patch: RFC 6902 add/replace/remove plus Vibe's non-standard

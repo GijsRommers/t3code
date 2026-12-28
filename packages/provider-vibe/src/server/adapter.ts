@@ -2013,13 +2013,10 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       // A same-session resume can settle the tracked turn even if adoption fails.
       attached.unreconciledSessionId = nativeId && sameNativeSession ? nativeThreadId : undefined;
       // The open response's history and event watermark describe the same instant.
-      const initialSnapshot = {
-        state: started.state,
-        watermark: started.state.eventId ?? started.lastEventId,
-      };
-      if (attached.unreconciledSessionId !== undefined) {
-        adoption.snapshot = initialSnapshot;
-      }
+      const nativeState = started.state;
+      const watermark = nativeState.eventId ?? started.lastEventId;
+      if (attached.unreconciledSessionId !== undefined)
+        adoption.snapshot = { state: nativeState, watermark };
       // Vibe's own settings can overrule the mode asked for, so T3 must not show it unconfirmed.
       const response = yield* attached.client
         .request("runtime/read", { sessionId: nativeThreadId })
@@ -2035,7 +2032,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         Option.isSome(nativeCheckout) &&
         checkout.value === nativeCheckout.value;
       const updatedAt = yield* DateTime.now;
-      const { state: nativeState, watermark } = initialSnapshot;
       const nativeTurns = nativeState.turns ?? [];
       if (!sameNativeSession) {
         for (const requestId of requests.pending.keys()) {

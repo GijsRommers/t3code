@@ -24,9 +24,8 @@ const vibeRateModel = (model: string) =>
 const readVibeUsage = Effect.fn("VibeUsage.read")(function* (
   client: VibeAppServerClient,
   sinceMs: number,
-  deadlineMs?: number,
+  deadline: number,
 ) {
-  const deadline = deadlineMs ?? (yield* Clock.currentTimeMillis) + SCAN_DEADLINE_MS;
   const records: UsageRecord[] = [];
   const sessions = new Set<string>();
   const cursors = new Set<string>();

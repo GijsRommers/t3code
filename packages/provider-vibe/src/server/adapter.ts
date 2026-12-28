@@ -880,8 +880,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       yield* subagents.adoptSessions(nativeState.childSessions, true);
 
       contextMeter.adopt(nativeState.session, watermark);
-      if (!changedSession) yield* contextMeter.project(nativeSessionId);
-      if (changedSession) {
+      if (!changedSession) {
+        yield* contextMeter.project(nativeSessionId);
+      } else {
         state.thread = {
           ...state.thread,
           contextUsage: contextMeter.snapshot(),
@@ -2454,10 +2455,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               "Pause or clear the current Vibe goal before sending another message.",
             );
         }
-        yield* replaceConnection(interactive);
-      } else if (changedTools) {
-        yield* replaceConnection(interactive);
       }
+      if (switchMode || changedTools) yield* replaceConnection(interactive);
       if (connection.attachedSessionId === undefined) {
         yield* adoptThread({
           threadId: turnInput.threadId,
@@ -2823,11 +2822,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     });
 
     // Interrupting a Vibe turn leaves the commands it started in the background running too.
-    const stopBackgroundProcesses = Effect.suspend(() => {
+    const stopBackgroundProcesses = Effect.gen(function* () {
       const sessionId = sessionIdOf();
       const processIds = backgroundProcesses.release();
-      if (sessionId === undefined || processIds.length === 0) return Effect.void;
-      return Effect.forEach(
+      if (sessionId === undefined) return;
+      yield* Effect.forEach(
         processIds,
         (processId) =>
           connection.client
@@ -2839,11 +2838,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               ),
             ),
         { concurrency: "unbounded", discard: true },
-      ).pipe(
-        Effect.andThen(
-          Effect.suspend(() => (backgroundProcesses.isEmpty() ? Effect.void : publishProcesses())),
-        ),
       );
+      if (!backgroundProcesses.isEmpty()) yield* publishProcesses();
     });
 
     const awaitBackgroundTasks: ProviderAdapter.ProviderAdapterSessionRuntime["awaitBackgroundTasks"] =

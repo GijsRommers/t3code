@@ -1094,6 +1094,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         Effect.repeat({ while: () => state.activeTurn === turn }),
         Effect.timeoutOption("10 seconds"),
       );
+      replacedTurnIds.delete(turn.nativeTurnId);
     });
 
     const onTurnTerminal = Effect.fnUntraced(function* (

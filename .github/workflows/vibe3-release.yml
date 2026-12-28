@@ -1,0 +1,102 @@
+name: Vibe3 release
+
+# Builds Vibe3 for every platform into a draft release. Installed apps are
+# offered the version once the draft is published.
+#   gh workflow run vibe3-release.yml -f build=2
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number: the N in 0.1.18-vibe.N. Must be higher than the last release's."
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibe3-release
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    if: github.repository == 'GijsRommers/vibe3'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            script: dist:desktop:linux
+          - name: mac-arm64
+            runner: macos-15
+            script: dist:desktop:dmg:arm64
+          - name: windows-x64
+            runner: windows-2022
+            script: dist:desktop:win:x64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/checkout fails on the orphaned gitlinks in .repos.
+      - name: Checkout
+        run: |
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout --detach FETCH_HEAD
+
+      - name: Install Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick patchelf
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Build
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          [[ "$BUILD" =~ ^[1-9][0-9]*$ ]] || { echo "::error::The build number must be a whole number."; exit 1; }
+          export T3CODE_DESKTOP_VERSION="$(jq -r .version apps/desktop/package.json)-vibe.$BUILD"
+          # The build reads its update feed from GITHUB_REPOSITORY. An unsigned Mac app can't update itself.
+          if [[ "$RUNNER_OS" == macOS ]]; then unset GITHUB_REPOSITORY; fi
+          cp .env.example .env
+          node scripts/vibe3/brand.mjs
+          vp run ${{ matrix.script }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vibe3-${{ matrix.name }}
+          path: |
+            release/*.AppImage
+            release/*.dmg
+            release/*.exe
+            release/*.exe.blockmap
+            release/latest*.yml
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Create the draft
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          version=$(sed -n 's/^version: //p' artifacts/vibe3-linux-x64/latest-linux.yml)
+          gh release create "v$version" artifacts/*/* --draft --target "$GITHUB_SHA" --title "Vibe3 $version" --notes ""

@@ -1,0 +1,15 @@
+# Ubuntu 24.04, as T3's own releases use, so the AppImage also starts on older distributions.
+FROM ubuntu:24.04
+ARG NODE_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  build-essential ca-certificates curl desktop-file-utils file git imagemagick jq patchelf pkg-config \
+  python3 xz-utils zip unzip libsecret-1-dev libgtk-3-0t64 libnss3 libasound2t64 libgbm1 \
+  xvfb dbus-x11 \
+  && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" \
+  | tar -xJ -C /usr/local --strip-components=1
+RUN curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init \
+  && chmod +x /tmp/rustup-init \
+  && RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo /tmp/rustup-init -y --profile minimal \
+  && rm /tmp/rustup-init
+ENV RUSTUP_HOME=/opt/rustup PATH=/opt/cargo/bin:$PATH

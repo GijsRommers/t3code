@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import * as VibeAppServer from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
@@ -371,7 +372,16 @@ export const spawnVibeAppServer = Effect.fn("VibeAppServerSupport.spawnVibeAppSe
       ),
     );
   const client = yield* VibeAppServer.makeChildProcessClient(child);
-  yield* Effect.addFinalizer(() => child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore));
+  // Vibe exits at once on SIGTERM, dropping a sign-in renewal Mistral has already accepted, which
+  // signs the user out. It finishes the renewal when its input ends.
+  yield* Effect.addFinalizer(() =>
+    Stream.run(Stream.empty, child.stdin).pipe(
+      Effect.andThen(child.exitCode),
+      Effect.timeoutOption("5 seconds"),
+      Effect.ignore,
+      Effect.andThen(child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore)),
+    ),
+  );
   const initialized = yield* client.initialize({
     clientName: input.clientName,
     clientVersion: "0.0.0",

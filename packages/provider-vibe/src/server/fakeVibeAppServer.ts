@@ -137,7 +137,7 @@ export const makeFakeVibeAppServer = Effect.fn("makeFakeVibeAppServer")(function
               }
             }
           }),
-        ),
+        ).pipe(Sink.ensuring(Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)))),
         stdout: Stream.fromQueue(stdout),
         stderr: Stream.empty,
         all: Stream.empty,

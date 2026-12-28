@@ -23,7 +23,7 @@ Linux: download the AppImage from the [latest release](https://github.com/GijsRo
 
 Mac with Apple silicon: download the `.dmg` from the same page. It isn't signed with an Apple certificate, so macOS blocks it the first time. Open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. The Mac app can't update itself: download new versions here.
 
-There is no Windows download yet.
+Windows: download and run the `.exe`. It isn't signed, so SmartScreen warns you the first time: choose **More info**, then **Run anyway**. The app tells you when an update is ready.
 
 Signing in when the app starts is optional. It uses a T3 account, for [T3 Connect](../docs/user/remote-access.md), T3's own remote access service.
 

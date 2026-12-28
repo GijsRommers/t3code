@@ -12,6 +12,7 @@ on:
         required: true
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -59,6 +60,15 @@ jobs:
         with:
           install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
 
+      # Running agents inside WSL needs the Linux server, which the Linux job uploads.
+      - name: Wait for the WSL server
+        if: runner.os == 'Windows'
+        timeout-minutes: 40
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: until gh run download "$GITHUB_RUN_ID" --name wsl-server --dir wsl-server; do sleep 15; done
+
       - name: Build
         env:
           BUILD: ${{ inputs.build }}
@@ -67,9 +77,35 @@ jobs:
           export T3CODE_DESKTOP_VERSION="$(jq -r .version apps/desktop/package.json)-vibe.$BUILD"
           # The build reads its update feed from GITHUB_REPOSITORY. An unsigned Mac app can't update itself.
           if [[ "$RUNNER_OS" == macOS ]]; then unset GITHUB_REPOSITORY; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export T3CODE_DESKTOP_WSL_RUNTIME="$(cygpath -w "$PWD/wsl-server/t3-$T3CODE_DESKTOP_VERSION-linux-x64.tar.gz")"
+          fi
           cp .env.example .env
           node scripts/vibe3/brand.mjs
           vp run ${{ matrix.script }}
+
+      - name: Build the WSL server
+        if: runner.os == 'Linux'
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          version=$(jq -r .version apps/server/package.json)
+          monitor="$RUNNER_TEMP/resource-monitor"
+          mkdir -p "$monitor/linux-x64"
+          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor "$monitor/linux-x64/"
+          node apps/server/scripts/cli.ts build-exe
+          node scripts/build-cli-archive.ts --platform linux --arch x64 --version "$version-vibe.$BUILD" \
+            --resource-monitor-dir "$monitor" --output-dir wsl-server
+          node scripts/smoke-cli-archive.ts --archive wsl-server/* --expect-version "$version"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: wsl-server
+          path: wsl-server/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -97,6 +133,6 @@ jobs:
     steps:
       - name: Create the draft
         run: |
-          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          gh run download "$GITHUB_RUN_ID" --pattern 'vibe3-*' --dir artifacts
           version=$(sed -n 's/^version: //p' artifacts/vibe3-linux-x64/latest-linux.yml)
           gh release create "v$version" artifacts/*/* --draft --target "$GITHUB_SHA" --title "Vibe3 $version" --notes ""

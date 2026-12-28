@@ -91,6 +91,9 @@ replace(
   "scripts/build-desktop-artifact.ts",
   ['"com.t3tools.t3code"', `"${APP_ID}"`],
   ['"com.t3tools.T3Code"', `"${APP_ID}"`],
+  // The package name picks the Windows install folder and the update cache, which must not be
+  // T3 Code's. Electron's own name must be: it finds the key to the saved connections.
+  ['    name: "t3code",', '    name: "vibe3",\n    productName: "t3code",'],
   ['homepage: "https://t3.codes"', `homepage: "https://github.com/${REPOSITORY}"`],
   ['author: "T3 Tools"', `author: "${NAME} contributors"`],
   ['"T3 Tools <hello@t3.codes>"', `"${NAME} contributors"`],

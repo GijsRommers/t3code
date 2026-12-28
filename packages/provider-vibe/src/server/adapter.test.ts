@@ -294,6 +294,22 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
+  it.effect("shows that a manual compaction failed", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) =>
+        method === "session/compact"
+          ? { error: { code: "compaction_failed", message: "Context compaction failed" } }
+          : undefined,
+      );
+      yield* vibe.runtime.compactThread!(vibe.turnInput(1));
+      const running = (yield* vibe.takeEvent("turn_item.updated")).turnItem;
+      expect(running).toMatchObject({ type: "compaction", status: "running" });
+      const ended = (yield* vibe.takeEvent("turn_item.updated")).turnItem;
+      expect(ended).toMatchObject({ id: running.id, type: "compaction", status: "failed" });
+      expect(ended.completedAt).not.toBeNull();
+    }),
+  );
+
   it.effect("answers a registered child session's approval through that session", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe((method) =>

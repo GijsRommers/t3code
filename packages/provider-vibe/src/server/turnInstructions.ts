@@ -48,7 +48,6 @@ export function makeVibeTurnInstructions() {
       return {
         text: t3OrchestrationPrompt({
           prompt: goalCommand ? "" : text,
-          nativeSubagents: false,
           hasT3Mcp: mcpSession !== undefined,
           hasDeviceTools,
           hasBrowserTools,

@@ -1,4 +1,4 @@
-import { PlanId } from "@t3tools/contracts/baseSchemas";
+import { type MessageId, PlanId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2PlanStep,
   OrchestrationV2ProviderTurn,
@@ -10,10 +10,11 @@ import type {
 import { claudeMcpToolName, MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
-import type { VibeEvent } from "./events.ts";
+import type { VibeEmit, VibeEvent } from "./events.ts";
 import { vibeMcpApp } from "./mcpApps.ts";
 import { asRecord, nonBlank, nonEmpty } from "./record.ts";
 
@@ -21,6 +22,47 @@ type HistoryItemBase = Omit<
   Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
   "type" | "toolName" | "input" | "output" | "status" | "title"
 >;
+
+export const emitAssistantMessage = Effect.fnUntraced(function* (
+  emit: VibeEmit,
+  base: HistoryItemBase,
+  messageId: MessageId,
+  text: string,
+  createdAt: DateTime.Utc,
+) {
+  const { threadId, runId, nodeId, updatedAt } = base;
+  const streaming = base.completedAt === null;
+  yield* emit({
+    type: "message.updated",
+    message: {
+      id: messageId,
+      threadId,
+      runId,
+      nodeId,
+      role: "assistant",
+      createdBy: "agent",
+      creationSource: "provider",
+      text,
+      streaming,
+      attachments: [],
+      createdAt,
+      updatedAt,
+    },
+  });
+  yield* emit({
+    type: "turn_item.updated",
+    turnItem: {
+      ...base,
+      type: "assistant_message",
+      status: streaming ? "running" : "completed",
+      title: null,
+      messageId,
+      text,
+      streaming,
+      textOmitted: true,
+    },
+  });
+});
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;

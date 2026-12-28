@@ -82,6 +82,7 @@ import { makeVibeChildThreads } from "./childThreads.ts";
 import { nativeRef, type VibeEmit, type VibeEvent } from "./events.ts";
 import { makeVibeMcpSignIn } from "./mcpSignIn.ts";
 import {
+  emitAssistantMessage,
   entryTime,
   runningCommandEvents,
   isOpenHistoryEntry,
@@ -557,34 +558,13 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (role !== "assistant") return;
       const text = entryText(entry);
       if (!text) return;
-      const base = {
-        ...itemBase,
-        status: streaming ? ("running" as const) : ("completed" as const),
-        title: null,
-        streaming,
-      };
-      const messageId = idAllocator.derive.messageFromProviderItem(itemIdentity);
-      yield* emit({
-        type: "message.updated",
-        message: {
-          createdBy: "agent",
-          creationSource: "provider",
-          id: messageId,
-          threadId,
-          runId: attribution.runId,
-          nodeId: attribution.nodeId,
-          role: "assistant",
-          text,
-          attachments: [],
-          streaming,
-          createdAt: entryTime(entry, "createdAt") ?? timestamp,
-          updatedAt: timestamp,
-        },
-      });
-      yield* emit({
-        type: "turn_item.updated",
-        turnItem: { ...base, type: "assistant_message", messageId, text, textOmitted: true },
-      });
+      yield* emitAssistantMessage(
+        emit,
+        itemBase,
+        idAllocator.derive.messageFromProviderItem(itemIdentity),
+        text,
+        entryTime(entry, "createdAt") ?? timestamp,
+      );
     });
 
     const now = yield* DateTime.now;

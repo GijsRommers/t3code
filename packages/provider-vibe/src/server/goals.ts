@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import type { VibeEmit } from "./events.ts";
+import { emitAssistantMessage } from "./historyItems.ts";
 import { asRecord } from "./record.ts";
 
 export const goalHooks = ["pre_agent", "pre_llm", "pre_tool"].map((type) => ({
@@ -160,12 +161,13 @@ export const completeGoalControlTurn = Effect.fnUntraced(function* (
   turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   reply: string | null,
 ) {
+  const { threadId, runId, rootNodeId: nodeId, providerThread } = turnInput;
   const now = yield* DateTime.now;
   const nativeId = `goal-command:${turnInput.attemptId}`;
   const providerTurn = {
     id: derive.providerTurn({ driver: VIBE_PROVIDER, nativeTurnId: nativeId }),
-    providerThreadId: turnInput.providerThread.id,
-    nodeId: turnInput.rootNodeId,
+    providerThreadId: providerThread.id,
+    nodeId,
     runAttemptId: turnInput.attemptId,
     nativeTurnRef: null,
     ordinal: turnInput.providerTurnOrdinal,
@@ -173,68 +175,42 @@ export const completeGoalControlTurn = Effect.fnUntraced(function* (
     startedAt: now,
     completedAt: null,
   } satisfies OrchestrationV2ProviderTurn;
-  yield* emit({
-    type: "provider_turn.updated",
-    threadId: turnInput.threadId,
-    providerTurn,
-  });
+  yield* emit({ type: "provider_turn.updated", threadId, providerTurn });
   if (reply !== null) {
     const itemIdentity = {
       driver: VIBE_PROVIDER,
-      providerThreadId: turnInput.providerThread.id,
+      providerThreadId: providerThread.id,
       nativeItemId: nativeId,
     };
-    const messageId = derive.messageFromProviderItem(itemIdentity);
-    yield* emit({
-      type: "message.updated",
-      message: {
-        id: messageId,
-        threadId: turnInput.threadId,
-        runId: turnInput.runId,
-        nodeId: turnInput.rootNodeId,
-        role: "assistant",
-        createdBy: "agent",
-        creationSource: "provider",
-        text: reply,
-        attachments: [],
-        streaming: false,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-    yield* emit({
-      type: "turn_item.updated",
-      turnItem: {
+    yield* emitAssistantMessage(
+      emit,
+      {
         id: derive.turnItemFromProviderItem(itemIdentity),
-        threadId: turnInput.threadId,
-        runId: turnInput.runId,
-        nodeId: turnInput.rootNodeId,
-        providerThreadId: turnInput.providerThread.id,
+        threadId,
+        runId,
+        nodeId,
+        providerThreadId: providerThread.id,
         providerTurnId: providerTurn.id,
         nativeItemRef: null,
         parentItemId: null,
         ordinal: 0,
-        status: "completed",
-        title: null,
         startedAt: now,
         completedAt: now,
         updatedAt: now,
-        type: "assistant_message",
-        messageId,
-        text: reply,
-        textOmitted: true,
-        streaming: false,
       },
-    });
+      derive.messageFromProviderItem(itemIdentity),
+      reply,
+      now,
+    );
   }
   yield* emit({
     type: "provider_turn.updated",
-    threadId: turnInput.threadId,
+    threadId,
     providerTurn: { ...providerTurn, status: "completed", completedAt: now },
   });
   yield* emit({
     type: "turn.terminal",
-    providerThreadId: turnInput.providerThread.id,
+    providerThreadId: providerThread.id,
     providerTurnId: providerTurn.id,
     runOrdinal: turnInput.runOrdinal,
     status: "completed",

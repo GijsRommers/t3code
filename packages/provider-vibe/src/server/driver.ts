@@ -83,7 +83,15 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     enabled,
     config,
   }) {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const provideSpawner = Effect.provideService(
+      ChildProcessSpawner.ChildProcessSpawner,
+      yield* ChildProcessSpawner.ChildProcessSpawner,
+    );
+    const driverError = (detail: string) =>
+      Effect.mapError(
+        (cause: unknown) =>
+          new ProviderDriverError({ driver: DRIVER_KIND, instanceId, detail, cause }),
+      );
     const fileSystem = yield* FileSystem.FileSystem;
     const httpClient = yield* HttpClient.HttpClient;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
@@ -119,14 +127,12 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           env: processEnv,
         },
       ).pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        provideSpawner,
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       ),
     );
-    const textGeneration = yield* makeVibeTextGeneration(effectiveConfig, processEnv).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    const textGeneration = yield* makeVibeTextGeneration(effectiveConfig, processEnv);
 
     const account = yield* Ref.make<VibeAccountStatus | undefined>(undefined);
     const smartApprove = yield* Ref.make(false);
@@ -174,7 +180,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
         checkVibeProviderStatus(effectiveConfig, processEnv, cwd, account, smartApprove),
       ),
       Effect.map(stampIdentity),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      provideSpawner,
     );
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
@@ -200,17 +206,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           Effect.provideService(HttpClient.HttpClient, httpClient),
           Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
         ),
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
-            instanceId,
-            detail: "Failed to build Mistral Vibe snapshot.",
-            cause,
-          }),
-      ),
-    );
+    }).pipe(driverError("Failed to build Mistral Vibe snapshot."));
 
     const refreshAttachedAccount = Effect.gen(function* () {
       const current = yield* snapshot.getSnapshot;
@@ -295,16 +291,8 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
           : Effect.all([
               snapshot.getSnapshot,
               discoverVibeWorkspaceSlashCommands(effectiveConfig, processEnv, workspaceCwd).pipe(
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderDriverError({
-                      driver: DRIVER_KIND,
-                      instanceId,
-                      detail: "Failed to discover Vibe workspace skills.",
-                      cause,
-                    }),
-                ),
+                provideSpawner,
+                driverError("Failed to discover Vibe workspace skills."),
               ),
             ]).pipe(
               Effect.map(([machineSnapshot, slashCommands]) => ({

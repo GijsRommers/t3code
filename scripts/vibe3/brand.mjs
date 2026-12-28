@@ -128,6 +128,11 @@ replace(
   ],
   ['Effect.succeed("on-request" as const)', 'Effect.succeed("off" as const)'],
 );
+replace("apps/web/src/components/onboarding/WelcomePage.tsx", [
+  `${NAME} collects pseudonymous product usage data to improve the app. To change the level
+          or turn it off, open Settings.`,
+  `${NAME} doesn't send usage data to T3 unless you turn that on in Settings.`,
+]);
 // The sign-in is T3's own account service, not one Vibe3 runs.
 replace("apps/web/src/components/onboarding/DesktopSignInStep.tsx", [
   "Sign in below for the best experience",

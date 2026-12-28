@@ -1,12 +1,8 @@
 import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import type { VibeEvent } from "./events.ts";
 
-type SteerUpdate = Extract<
-  ProviderAdapter.ProviderAdapterEvent,
-  { readonly type: "steer.updated" }
->;
+type SteerUpdate = Extract<VibeEvent, { readonly type: "steer.updated" }>;
 
 interface SentSteer {
   readonly threadId: ThreadId;
@@ -30,7 +26,7 @@ export function makeVibeSteerReceipts() {
     status: SteerUpdate["status"],
   ): SteerUpdate => {
     waiting.delete(messageId);
-    return { type: "steer.updated", driver: VIBE_PROVIDER, threadId, runId, messageId, status };
+    return { type: "steer.updated", threadId, runId, messageId, status };
   };
 
   const read = (nativeTurnId: string, inputEntryId: string | undefined) => {

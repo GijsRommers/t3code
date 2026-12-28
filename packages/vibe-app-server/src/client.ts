@@ -159,7 +159,7 @@ export const ConfigView = Schema.Struct({
 const ConfigReadResult = Schema.Struct({ config: ConfigView });
 export type ConfigView = typeof ConfigView.Type;
 
-export const ConfigEffective = Schema.Struct({
+const ConfigEffective = Schema.Struct({
   mcp_servers: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -169,24 +169,9 @@ export const ConfigEffective = Schema.Struct({
     ),
   ),
 });
-export type ConfigEffective = typeof ConfigEffective.Type;
 const ConfigEffectiveReadResult = Schema.Struct({ config: ConfigEffective });
 
-export const ConfigWriteOperation = Schema.Struct({
-  op: Schema.Literals(["set", "remove"]),
-  path: Schema.String,
-  value: Schema.optionalKey(Schema.Unknown),
-  targetLayer: Schema.optionalKey(Schema.String),
-});
-export type ConfigWriteOperation = typeof ConfigWriteOperation.Type;
 const ConfigWriteResult = Schema.Struct({
-  rejected: Schema.optionalKey(Schema.Boolean),
-  reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  failures: Schema.optionalKey(Schema.Array(Schema.String)),
-});
-export type ConfigWriteResult = typeof ConfigWriteResult.Type;
-
-const ModelWriteResult = Schema.Struct({
   rejected: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.NullOr(Schema.String)),
   failures: Schema.optional(Schema.Array(Schema.String)),
@@ -338,9 +323,8 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
     mcpRefresh: (sessionId: string) => request("mcp/refresh", { sessionId }),
     configWrite: (input: {
       sessionId: string;
-      ops: ReadonlyArray<ConfigWriteOperation>;
-      reason?: string | undefined;
-      reloadRuntime?: boolean | undefined;
+      ops: ReadonlyArray<{ op: "set"; path: string; value: unknown; targetLayer: string }>;
+      reason?: string;
     }) => typed("config/write", ConfigWriteResult, input),
     skillsList: (input: {
       cwd?: string | undefined;
@@ -352,7 +336,7 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       modelAlias?: string | undefined;
       reasoningEffort?: string | undefined;
       sessionOnly?: boolean;
-    }) => typed("config/model/write", ModelWriteResult, input),
+    }) => typed("config/model/write", ConfigWriteResult, input),
     sessionStart: (params: unknown) => typed("session/start", SessionStateResult, params),
     sessionResume: (input: { sessionId: string; agentConfig?: unknown; historyLimit?: number }) =>
       typed("session/resume", SessionStateResult, input),
@@ -397,8 +381,6 @@ export const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make
       replace?: boolean | undefined;
       objective?: string | undefined;
       status?: "active" | "paused" | undefined;
-      tokenBudget?: number | null | undefined;
-      costBudgetUsd?: number | null | undefined;
     }) => typed("goal/set", GoalSetResult, input),
     goalClear: (input: {
       sessionId: string;

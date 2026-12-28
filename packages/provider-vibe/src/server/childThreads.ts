@@ -7,7 +7,6 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
@@ -17,8 +16,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { VIBE_PROVIDER, applyVibeHistoryPatch } from "./appServerSupport.ts";
+import { nativeRef, type VibeEmit } from "./events.ts";
 import {
   entryTime,
+  isCommandOutputPatch,
   isOpenHistoryEntry,
   settledHistoryEntry,
   vibeEffectSettled,
@@ -45,13 +46,11 @@ interface ChildSession {
 export function makeVibeChildThreads(options: {
   readonly instanceId: ProviderInstanceId;
   readonly derive: IdAllocatorV2["Service"]["derive"];
-  readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
+  readonly emit: VibeEmit;
 }) {
   const { instanceId, derive, emit } = options;
   const driver = VIBE_PROVIDER;
   const sessions = new Map<string, ChildSession>();
-
-  const nativeRef = (nativeId: string) => ({ driver, nativeId, strength: "strong" as const });
 
   const sessionOf = (sessionId: string) => {
     let session = sessions.get(sessionId);
@@ -62,7 +61,6 @@ export function makeVibeChildThreads(options: {
   const publishRoot = (sessionId: string, thread: ChildThread, at: DateTime.Utc) =>
     emit({
       type: "node.updated",
-      driver,
       node: {
         id: thread.rootNodeId,
         threadId: thread.threadId,
@@ -114,10 +112,9 @@ export function makeVibeChildThreads(options: {
         ordinal,
         now: at,
       });
-      yield* emit({ type: "message.updated", driver, message: { ...message, streaming } });
+      yield* emit({ type: "message.updated", message: { ...message, streaming } });
       yield* emit({
         type: "turn_item.updated",
-        driver,
         turnItem:
           streaming && turnItem.type === "assistant_message"
             ? { ...turnItem, status: "running", completedAt: null, streaming }
@@ -147,12 +144,11 @@ export function makeVibeChildThreads(options: {
     if (!projected) return;
     if (projected.type === "command_execution" && !settled) {
       const { output: _output, ...running } = projected;
-      yield* emit({ type: "turn_item.updated", driver, turnItem: running });
+      yield* emit({ type: "turn_item.updated", turnItem: running });
       return;
     }
     yield* emit({
       type: "turn_item.updated",
-      driver,
       turnItem: projected.type === "compaction" ? { ...projected, driver } : projected,
     });
   });
@@ -194,10 +190,7 @@ export function makeVibeChildThreads(options: {
       const onlyCommandOutput =
         asRecord(entry["detail"])?.["kind"] === "shell" &&
         !vibeEffectSettled(entry) &&
-        patch.every((operation) => {
-          const path = asRecord(operation)?.["path"];
-          return path === "/state/outputText" || path === "/updatedAt";
-        });
+        isCommandOutputPatch(patch);
       if (onlyCommandOutput) entries.set(entryId, entry);
       else yield* adopt(sessionId, entryId, entry);
       return entry;
@@ -233,7 +226,6 @@ export function makeVibeChildThreads(options: {
       session.thread = thread;
       yield* emit({
         type: "app_thread.created",
-        driver,
         appThread: makeSubagentChildThread({
           parentThread,
           childThreadId: threadId,

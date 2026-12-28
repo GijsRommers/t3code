@@ -3,6 +3,7 @@ import type * as VibeAppServerError from "@t3tools/vibe-app-server/errors";
 
 import {
   VIBE_PROVIDER,
+  VibeModeUnavailableError,
   VibeRequestUnconfirmedError,
   VibeSignInRequiredError,
   vibeModelPickError,
@@ -12,6 +13,9 @@ import { asRecord } from "./record.ts";
 
 export const adapterError = (detail: string, extra?: { readonly cause?: unknown }) =>
   new ProviderAdapter.ProviderAdapterProtocolError({ driver: VIBE_PROVIDER, detail, ...extra });
+
+export const sessionStopped = () =>
+  new ProviderAdapter.ProviderAdapterSessionStoppedError({ driver: VIBE_PROVIDER });
 
 // Fixed detail only: raw server text stays in `cause` and must not reach the UI.
 export const protocolError = (cause: unknown) =>
@@ -38,8 +42,10 @@ export const isTurnGone = (cause: VibeAppServerError.VibeAppServerError) =>
 /** Fails a resume with the error that callers never answer by replacing the native session. */
 export const keepsNativeThread = (
   ensureInput: ProviderAdapter.ProviderAdapterEnsureThreadInput,
-  cause: NonNullable<ReturnType<typeof vibePermissionProblem>>,
+  problem: NonNullable<ReturnType<typeof vibePermissionProblem>> | string,
 ) => {
+  const cause =
+    typeof problem === "string" ? new VibeModeUnavailableError({ detail: problem }) : problem;
   const providerThread = ensureInput.existingProviderThread;
   return providerThread?.nativeThreadRef?.nativeId == null || ensureInput.forceNewNativeThread
     ? protocolError(cause)

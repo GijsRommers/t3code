@@ -7,12 +7,12 @@ import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { VIBE_RATE_LIMIT_CODE, VIBE_USAGE_LIMIT_CODE } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { VIBE_PROVIDER, VibeSignInRequiredError } from "./appServerSupport.ts";
+import type { VibeEmit } from "./events.ts";
 import { MISTRAL_ISSUE_MESSAGES, mistralIssue } from "./mistralIssue.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 
@@ -126,7 +126,7 @@ interface RetryingTurn {
 /** Shows the model requests Vibe retries inside a turn as one retry row on that turn. */
 export function makeVibeProviderRetries(options: {
   readonly threadId: ThreadId;
-  readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
+  readonly emit: VibeEmit;
 }) {
   const publish = Effect.fnUntraced(function* (
     turn: RetryingTurn,
@@ -136,7 +136,6 @@ export function makeVibeProviderRetries(options: {
     if (!turn.providerRetry) return;
     yield* options.emit({
       type: "turn_item.updated",
-      driver: VIBE_PROVIDER,
       turnItem: makeProviderRetryTurnItem({
         ...turn.providerRetry,
         driver: VIBE_PROVIDER,

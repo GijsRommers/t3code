@@ -334,6 +334,20 @@ export function vibePermissionProblem(
       });
 }
 
+export const unsupportedRequest = (method: string) =>
+  new VibeError.VibeAppServerRequestError({
+    method,
+    code: "method_not_found",
+    detail: "Unsupported vibe-app-server request.",
+  });
+
+/** `disabledTools` hides MCP tools, but Vibe would still start the user's MCP servers. */
+export const withoutVibeServers = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+  ...environment,
+  VIBE_ENABLE_MCP: "false",
+  VIBE_ENABLE_CONNECTORS: "false",
+});
+
 interface VibeAppServerSpawnInput {
   readonly settings: VibeAppServerSettings | null | undefined;
   /** The session's cwd: the thread's checkout when it owns a worktree. */
@@ -418,13 +432,7 @@ export const withVibeAppServerClient = Effect.fn("VibeAppServerSupport.withVibeA
     const settlementFailed = yield* Deferred.make<never, VibeError.VibeAppServerProtocolError>();
     yield* client.handleUnknownServerRequest((method, params) => {
       if (method !== "callback/call") {
-        return Effect.fail(
-          new VibeError.VibeAppServerRequestError({
-            method,
-            code: "method_not_found",
-            detail: "Unsupported vibe-app-server request.",
-          }),
-        );
+        return Effect.fail(unsupportedRequest(method));
       }
       const { callbackId, sessionId, kind } = vibeCallback(params) ?? {};
       if (!callbackId || !sessionId) return Effect.succeed({ accepted: false });

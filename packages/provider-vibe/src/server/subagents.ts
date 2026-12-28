@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import { nativeRef, type VibeEmit } from "./events.ts";
 import type { makeVibeChildThreads } from "./childThreads.ts";
 import { adapterError, isTurnGone, unconfirmed } from "./errors.ts";
 import { entryTime } from "./historyItems.ts";
@@ -39,12 +40,6 @@ interface Spawn {
 
 type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
 
-const nativeRef = (nativeId: string) => ({
-  driver: VIBE_PROVIDER,
-  nativeId,
-  strength: "strong" as const,
-});
-
 const unique = <T>(matches: T[]) => (matches.length === 1 ? matches[0] : undefined);
 
 export const isVibeSpawn = (
@@ -58,7 +53,7 @@ export const isVibeSpawn = (
 export function makeVibeSubagents(options: {
   readonly instanceId: ProviderInstanceId;
   readonly derive: IdAllocatorV2["Service"]["derive"];
-  readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
+  readonly emit: VibeEmit;
   readonly childThreads: ReturnType<typeof makeVibeChildThreads>;
   readonly offerWake: (
     detail: string,
@@ -98,10 +93,9 @@ export function makeVibeSubagents(options: {
       providerTurnId: turn.id,
       nativeItemRef: nativeRef(entryId),
     };
-    yield* emit({ type: "subagent.updated", driver, subagent: task });
+    yield* emit({ type: "subagent.updated", subagent: task });
     yield* emit({
       type: "node.updated",
-      driver,
       node: {
         ...common,
         id: task.id,
@@ -115,7 +109,6 @@ export function makeVibeSubagents(options: {
     });
     yield* emit({
       type: "turn_item.updated",
-      driver,
       turnItem: {
         ...common,
         id: derive.turnItemFromProviderItem({

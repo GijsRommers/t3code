@@ -16,6 +16,7 @@ import {
   VIBE_REVIEW_TOOLS,
   readVibeImageAttachments,
   resolveVibeModelId,
+  withoutVibeServers,
   withVibeAppServerClient,
 } from "./appServerSupport.ts";
 import { asRecord, entryText } from "./record.ts";
@@ -24,6 +25,9 @@ import { readVibeReviewChange } from "./reviewChange.ts";
 const VIBE_TEXT_GEN_TIMEOUT_MS = 180_000;
 
 const isTextGenerationError = Schema.is(TextGenerationError);
+const textGenerationError =
+  (operation: TextGenerationError["operation"], detail: string) => (cause: unknown) =>
+    isTextGenerationError(cause) ? cause : new TextGenerationError({ operation, detail, cause });
 
 const waitForTurnTerminal = Effect.fn("VibeTextGeneration.waitForTurnTerminal")(function* (
   client: VibeAppServerClient,
@@ -58,12 +62,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
         ? yield* readVibeReviewChange(cwd, investigate.baseCommit).pipe(
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.mapError(
-              (cause) =>
-                new TextGenerationError({
-                  operation,
-                  detail: "Could not read the pull request's changes.",
-                  cause,
-                }),
+              textGenerationError(operation, "Could not read the pull request's changes."),
             ),
           )
         : "";
@@ -71,11 +70,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
         {
           settings,
           cwd: investigate?.projectCwd ?? cwd,
-          environment: {
-            ...environment,
-            VIBE_ENABLE_MCP: "false",
-            VIBE_ENABLE_CONNECTORS: "false",
-          },
+          environment: withoutVibeServers(environment),
           clientName: "t3-code-vibe-text",
         },
         (client) =>
@@ -151,15 +146,7 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
           orElse: () =>
             Effect.fail(new TextGenerationError({ operation, detail: "Vibe request timed out." })),
         }),
-        Effect.mapError((cause) =>
-          isTextGenerationError(cause)
-            ? cause
-            : new TextGenerationError({
-                operation,
-                detail: "Vibe app server request failed.",
-                cause,
-              }),
-        ),
+        Effect.mapError(textGenerationError(operation, "Vibe app server request failed.")),
       );
 
       if (!output) {
@@ -170,20 +157,8 @@ export const makeVibeTextGeneration = Effect.fn("makeVibeTextGeneration")(functi
       }
       return yield* TextGenerationOperations.decodeJsonReply(request, "Vibe", output);
     },
-    (effect, request) => {
-      const { operation } = request;
-      return effect.pipe(
-        Effect.mapError((cause) =>
-          isTextGenerationError(cause)
-            ? cause
-            : new TextGenerationError({
-                operation,
-                detail: "Vibe text generation failed.",
-                cause,
-              }),
-        ),
-      );
-    },
+    (effect, { operation }) =>
+      Effect.mapError(effect, textGenerationError(operation, "Vibe text generation failed.")),
   );
 
   return TextGenerationOperations.fromRunner("VibeTextGeneration", runVibeJson);

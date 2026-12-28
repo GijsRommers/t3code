@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import { nativeRef, type VibeEmit } from "./events.ts";
 import type { vibeCallback } from "./callbacks.ts";
 
 interface PendingRequest {
@@ -34,7 +35,7 @@ export function makeVibeRuntimeRequests(options: {
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   readonly idAllocator: IdAllocatorV2["Service"];
-  readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
+  readonly emit: VibeEmit;
 }) {
   const { emit, idAllocator } = options;
   const pending = new Map<RuntimeRequestId, PendingRequest>();
@@ -42,7 +43,6 @@ export function makeVibeRuntimeRequests(options: {
   const publish = (runtimeRequest: OrchestrationV2RuntimeRequest) =>
     emit({
       type: "runtime_request.updated",
-      driver: VIBE_PROVIDER,
       threadId: options.threadId,
       runtimeRequest,
     });
@@ -83,11 +83,7 @@ export function makeVibeRuntimeRequests(options: {
         .pipe(Effect.orElseSucceed(() => undefined));
       if (requestId === undefined) return false;
       const createdAt = yield* DateTime.now;
-      const nativeRef = {
-        driver: VIBE_PROVIDER,
-        nativeId: callbackId,
-        strength: "strong" as const,
-      };
+      const requestRef = nativeRef(callbackId);
       const itemBase = {
         id: idAllocator.derive.approvalTurnItem({ requestId }),
         threadId: options.threadId,
@@ -95,7 +91,7 @@ export function makeVibeRuntimeRequests(options: {
         nodeId: turn?.nodeId ?? null,
         providerThreadId: owner.providerThreadId,
         providerTurnId: turn?.id ?? null,
-        nativeItemRef: nativeRef,
+        nativeItemRef: requestRef,
         parentItemId: null,
         ordinal: 0,
         status: "waiting" as const,
@@ -120,7 +116,7 @@ export function makeVibeRuntimeRequests(options: {
         id: requestId,
         nodeId: turn?.nodeId ?? NodeId.make(`vibe-request-${requestId}`),
         providerTurnId: turn?.id ?? null,
-        nativeRequestRef: nativeRef,
+        nativeRequestRef: requestRef,
         kind,
         status: "pending",
         responseCapability: { type: "live", providerSessionId: options.providerSessionId },
@@ -135,7 +131,7 @@ export function makeVibeRuntimeRequests(options: {
         runtimeRequest,
         turnItem,
       });
-      yield* emit({ type: "turn_item.updated", driver: VIBE_PROVIDER, turnItem });
+      yield* emit({ type: "turn_item.updated", turnItem });
       yield* publish(runtimeRequest);
       return true;
     }),
@@ -146,7 +142,6 @@ export function makeVibeRuntimeRequests(options: {
       pending.delete(requestId);
       yield* emit({
         type: "turn_item.updated",
-        driver: VIBE_PROVIDER,
         turnItem: {
           ...request.turnItem,
           status: "cancelled",
@@ -166,7 +161,6 @@ export function makeVibeRuntimeRequests(options: {
     ) {
       yield* emit({
         type: "turn_item.updated",
-        driver: VIBE_PROVIDER,
         turnItem: {
           ...request.turnItem,
           status: decision === "cancel" ? "cancelled" : "completed",

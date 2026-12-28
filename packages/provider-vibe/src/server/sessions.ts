@@ -1,4 +1,8 @@
-import { resolveVibeInstanceEnvironment, spawnVibeAppServer } from "./appServerSupport.ts";
+import {
+  resolveVibeInstanceEnvironment,
+  spawnVibeAppServer,
+  withoutVibeServers,
+} from "./appServerSupport.ts";
 import { stripT3PromptInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { VibeSettings } from "../settings.ts";
@@ -46,20 +50,26 @@ const decodeMessageEntry = Schema.decodeUnknownOption(
   }),
 );
 
+export const resolveVibeHome = Effect.fn("VibeSessions.resolveHome")(function* (
+  environment: NodeJS.ProcessEnv,
+) {
+  const path = yield* Path.Path;
+  const userHome =
+    environment.HOME || environment.USERPROFILE || (yield* HostProcess.HomeDirectory);
+  const configured = environment.VIBE_HOME?.trim();
+  return configured
+    ? path.resolve(yield* HostProcess.WorkingDirectory, expandHomePath(configured, userHome))
+    : path.join(userHome, ".vibe");
+});
+
 export const resolveVibeInstallation = Effect.fn("VibeSessions.resolveInstallation")(function* (
   instance: ProviderInstanceConfig,
   hostEnvironment: NodeJS.ProcessEnv,
 ) {
   const settings = decodeVibeSettings(instance.config ?? {});
   if (Option.isNone(settings)) return null;
-  const path = yield* Path.Path;
   const environment = yield* resolveVibeInstanceEnvironment(instance.environment, hostEnvironment);
-  const userHome =
-    environment.HOME || environment.USERPROFILE || (yield* HostProcess.HomeDirectory);
-  const configured = environment.VIBE_HOME?.trim();
-  const homePath = configured
-    ? path.resolve(expandHomePath(configured, userHome))
-    : path.join(userHome, ".vibe");
+  const homePath = yield* resolveVibeHome(environment);
   return {
     settings: settings.value,
     homePath,
@@ -77,11 +87,7 @@ export const connectVibe = Effect.fn("VibeSessions.connect")(function* (
   const { client } = yield* spawnVibeAppServer({
     settings: installation.settings,
     cwd: installation.homePath,
-    environment: {
-      ...installation.environment,
-      VIBE_ENABLE_MCP: "false",
-      VIBE_ENABLE_CONNECTORS: "false",
-    },
+    environment: withoutVibeServers(installation.environment),
     clientName: "t3-code-import",
     capabilities: {},
   });

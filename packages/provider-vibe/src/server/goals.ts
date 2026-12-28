@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import type { VibeEmit } from "./events.ts";
 import { asRecord } from "./record.ts";
 
 export const goalHooks = ["pre_agent", "pre_llm", "pre_tool"].map((type) => ({
@@ -154,7 +155,7 @@ export const describeVibeGoal = (goal: PublicGoal) =>
 
 /** Answers a `/goal` command that starts no native turn with a turn of its own. */
 export const completeGoalControlTurn = Effect.fnUntraced(function* (
-  emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>,
+  emit: VibeEmit,
   derive: IdAllocatorV2["Service"]["derive"],
   turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   reply: string | null,
@@ -174,7 +175,6 @@ export const completeGoalControlTurn = Effect.fnUntraced(function* (
   } satisfies OrchestrationV2ProviderTurn;
   yield* emit({
     type: "provider_turn.updated",
-    driver: VIBE_PROVIDER,
     threadId: turnInput.threadId,
     providerTurn,
   });
@@ -187,7 +187,6 @@ export const completeGoalControlTurn = Effect.fnUntraced(function* (
     const messageId = derive.messageFromProviderItem(itemIdentity);
     yield* emit({
       type: "message.updated",
-      driver: VIBE_PROVIDER,
       message: {
         id: messageId,
         threadId: turnInput.threadId,
@@ -205,7 +204,6 @@ export const completeGoalControlTurn = Effect.fnUntraced(function* (
     });
     yield* emit({
       type: "turn_item.updated",
-      driver: VIBE_PROVIDER,
       turnItem: {
         id: derive.turnItemFromProviderItem(itemIdentity),
         threadId: turnInput.threadId,
@@ -231,13 +229,11 @@ export const completeGoalControlTurn = Effect.fnUntraced(function* (
   }
   yield* emit({
     type: "provider_turn.updated",
-    driver: VIBE_PROVIDER,
     threadId: turnInput.threadId,
     providerTurn: { ...providerTurn, status: "completed", completedAt: now },
   });
   yield* emit({
     type: "turn.terminal",
-    driver: VIBE_PROVIDER,
     providerThreadId: turnInput.providerThread.id,
     providerTurnId: providerTurn.id,
     runOrdinal: turnInput.runOrdinal,

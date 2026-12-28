@@ -50,6 +50,8 @@
         "sign-macos.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
+        // electron-builder loads the Vibe3 signer by path, from vibe3/brand.mjs.
+        "vibe3/sign-mac.mjs",
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.

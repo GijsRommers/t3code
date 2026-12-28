@@ -16,7 +16,7 @@ import type { SkillSummary } from "@t3tools/vibe-app-server/client";
 import * as VibeError from "@t3tools/vibe-app-server/errors";
 
 import type { VibeSettings } from "../settings.ts";
-import { withVibeAppServerClient } from "./appServerSupport.ts";
+import { withoutVibeServers, withVibeAppServerClient } from "./appServerSupport.ts";
 
 export const VIBE_BUILTIN_COMMANDS = [
   COMPACT_SLASH_COMMAND,
@@ -92,11 +92,7 @@ export const discoverVibeWorkspaceSlashCommands = Effect.fn(
       {
         settings,
         cwd,
-        environment: {
-          ...environment,
-          VIBE_ENABLE_MCP: "false",
-          VIBE_ENABLE_CONNECTORS: "false",
-        },
+        environment: withoutVibeServers(environment),
         clientName: "t3-code-catalog-probe",
       },
       (client) =>

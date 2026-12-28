@@ -4,7 +4,7 @@ import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { McpState, type VibeAppServerClient } from "@t3tools/vibe-app-server/client";
 import type { VibeAppServerError } from "@t3tools/vibe-app-server/errors";
 import * as Deferred from "effect/Deferred";
@@ -15,7 +15,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { type PendingMcpSignIn, relayMcpOAuthCallback } from "./mcpOAuthCallback.ts";
-import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import { sessionStopped } from "./errors.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 import { vibeMcpServerName } from "./sessionTools.ts";
 
@@ -185,9 +185,7 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
       const session = options.session();
       return session !== undefined && session.sessionId === nativeId
         ? Effect.succeed(session)
-        : Effect.fail(
-            new ProviderAdapter.ProviderAdapterSessionStoppedError({ driver: VIBE_PROVIDER }),
-          );
+        : Effect.fail(sessionStopped());
     });
 
   const openLogin = Effect.fn("VibeMcpSignIn.openLogin")(function* (

@@ -17,6 +17,8 @@ import * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
 
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
+import { adapterError, sessionStopped } from "./errors.ts";
+import type { VibeEmit } from "./events.ts";
 import { asRecord, nonBlank } from "./record.ts";
 
 type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
@@ -68,7 +70,7 @@ function callToolResult(entry: Record<string, unknown>) {
 /** Publishes tool calls, adding the app their MCP server supplies once its document is stored. */
 export function makeVibeMcpAppCaptures(options: {
   readonly snapshotMcpApp: ProviderHost["Service"]["snapshotMcpApp"];
-  readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
+  readonly emit: VibeEmit;
   readonly onSettled: Effect.Effect<void>;
 }) {
   const { snapshotMcpApp, emit, onSettled } = options;
@@ -89,7 +91,6 @@ export function makeVibeMcpAppCaptures(options: {
     const emitItem = (reference: McpAppReference | undefined) =>
       emit({
         type: "turn_item.updated",
-        driver: VIBE_PROVIDER,
         turnItem: reference
           ? { ...turnItem, output: { [MCP_APP_OUTPUT_KEY]: reference, result } }
           : turnItem,
@@ -167,14 +168,10 @@ export function makeVibeMcpAppRequests(
   const requireSession = (providerThread: OrchestrationV2ProviderThread) =>
     Effect.suspend(() => {
       const session = liveSession(providerThread);
-      return session
-        ? Effect.succeed(session)
-        : Effect.fail(
-            new ProviderAdapter.ProviderAdapterSessionStoppedError({ driver: VIBE_PROVIDER }),
-          );
+      return session ? Effect.succeed(session) : Effect.fail(sessionStopped());
     });
   const failed = (detail: string) => (cause: VibeError.VibeAppServerError) =>
-    new ProviderAdapter.ProviderAdapterProtocolError({ driver: VIBE_PROVIDER, detail, cause });
+    adapterError(detail, { cause });
 
   return {
     callTool: Effect.fn("VibeAdapter.callMcpTool")(function* (call) {

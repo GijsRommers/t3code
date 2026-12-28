@@ -338,8 +338,6 @@ describe("VibeAppServerClient over in-memory stdio", () => {
             objective: "Fix the tests",
             status: "active",
             replace: true,
-            tokenBudget: null,
-            costBudgetUsd: null,
           }),
         ).toEqual({ goal });
         expect(
@@ -360,8 +358,6 @@ describe("VibeAppServerClient over in-memory stdio", () => {
           objective: "Fix the tests",
           status: "active",
           replace: true,
-          tokenBudget: null,
-          costBudgetUsd: null,
         });
         expect(seenRequests.find((request) => request.method === "goal/clear")?.params).toEqual({
           sessionId: "s1",

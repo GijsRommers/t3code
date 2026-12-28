@@ -1,5 +1,4 @@
 import type { VibeAppServerClient } from "@t3tools/vibe-app-server/client";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
   EMPTY_TOTALS,
   tokenCount,
@@ -14,6 +13,7 @@ import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { VibeSettings } from "../settings.ts";
 import { withVibeAppServerClient } from "./appServerSupport.ts";
+import { resolveVibeHome } from "./sessions.ts";
 
 const SCAN_DEADLINE_MS = 19_000;
 
@@ -130,19 +130,10 @@ export const vibeUsageReader: ProviderUsageReader<VibeSettings, VibeUsageEnv> = 
   scan: Effect.fn("VibeUsage.scan")(function* ({ instances, windowStartMs, retentionCutoffMs }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const home = yield* HostProcess.HomeDirectory;
     const cwd = yield* HostProcess.WorkingDirectory;
     const homes = new Map<string, Array<(typeof instances)[number]>>();
     for (const instance of instances) {
-      const userHome = instance.environment.HOME || instance.environment.USERPROFILE || home;
-      const vibeHome = instance.environment.VIBE_HOME?.trim();
-      const dir = path.join(
-        vibeHome
-          ? path.resolve(cwd, expandHomePath(vibeHome, userHome))
-          : path.join(userHome, ".vibe"),
-        "logs",
-        "session",
-      );
+      const dir = path.join(yield* resolveVibeHome(instance.environment), "logs", "session");
       const canonical = yield* fileSystem.realPath(dir).pipe(Effect.orElseSucceed(() => dir));
       homes.set(canonical, [...(homes.get(canonical) ?? []), instance]);
     }

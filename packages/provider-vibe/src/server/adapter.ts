@@ -3,12 +3,10 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type {
-  OrchestrationV2ConversationMessage,
   OrchestrationV2PlanArtifact,
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
-  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -22,6 +20,7 @@ import type { VibeSettings } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -55,12 +54,12 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import {
   applyVibeHistoryPatch,
   VIBE_PROVIDER,
-  VibeModeUnavailableError,
   readVibeImageAttachments,
   confirmVibeReadOnly,
   vibePermissionProblem,
   VIBE_PLAN_TOOLS,
   spawnVibeAppServer,
+  unsupportedRequest,
   resolveVibeModelId,
   vibeAgentForRuntimeMode,
   vibeModelPickError,
@@ -83,6 +82,7 @@ import {
   vibeProcessWakeDetail,
 } from "./backgroundProcesses.ts";
 import { makeVibeChildThreads } from "./childThreads.ts";
+import { nativeRef, type VibeEmit, type VibeEvent } from "./events.ts";
 import { makeVibeMcpSignIn } from "./mcpSignIn.ts";
 import {
   entryTime,
@@ -122,6 +122,7 @@ import {
   isCallbackClosed,
   keepsNativeThread,
   sessionOpenError,
+  sessionStopped,
   isTurnGone,
   protocolError,
   unconfirmed,
@@ -147,12 +148,6 @@ const decodeRuntimeSkills = Schema.decodeUnknownOption(Schema.Array(VibeAppServe
 const decodeNativeSessionState = Schema.decodeUnknownOption(VibeAppServer.PublicSessionState);
 
 type VibeClient = VibeAppServer.VibeAppServerClient;
-
-const nativeRef = (nativeId: string) => ({
-  driver: VIBE_PROVIDER,
-  nativeId,
-  strength: "strong" as const,
-});
 
 interface RunIdentity {
   readonly runId: RunId;
@@ -202,6 +197,20 @@ interface VibeConnection {
   /** The user's tools this process started with; undefined once the next turn has to reopen it. */
   toolsFingerprint: string | undefined;
 }
+
+const readSession = (
+  client: VibeClient,
+  input: Parameters<VibeClient["sessionRead"]>[0],
+): Effect.Effect<
+  Effect.Success<ReturnType<VibeClient["sessionRead"]>>,
+  ProviderAdapter.ProviderAdapterProtocolError
+> => client.sessionRead(input).pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+
+/** The answer, or none when Vibe refuses or takes too long. */
+const answerWithin =
+  (duration: Duration.Input) =>
+  <A, E, R>(request: Effect.Effect<A, E, R>) =>
+    request.pipe(Effect.timeoutOption(duration), Effect.orElseSucceed(Option.none<A>));
 
 const isTurnTerminalNotification = (method: string) =>
   method === "turn/completed" || method === "turn/interrupted" || method === "turn/failed";
@@ -332,8 +341,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     });
 
     const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
-    const emit = (event: ProviderAdapter.ProviderAdapterEvent) =>
-      Effect.asVoid(PubSub.publish(events, event));
+    const emit: VibeEmit = (event) =>
+      Effect.asVoid(
+        PubSub.publish(events, {
+          ...event,
+          driver: VIBE_PROVIDER,
+        } as ProviderAdapter.ProviderAdapterEvent),
+      );
+    const emitAll = (events: ReadonlyArray<VibeEvent>) =>
+      Effect.forEach(events, emit, { discard: true });
 
     const childThreads = makeVibeChildThreads({
       instanceId: options.instanceId,
@@ -388,7 +404,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       state.thread = { ...state.thread, ...patch, updatedAt: yield* DateTime.now };
       yield* emit({
         type: "provider_thread.updated",
-        driver: VIBE_PROVIDER,
         providerThread: state.thread,
         ...(!state.activeTurn ? { sessionScoped: true } : {}),
       });
@@ -479,27 +494,25 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         providerThreadId: state.thread.id,
         nativeItemId: manualCompaction?.itemNativeId ?? nativeItemId,
       };
+      const timestamp = entryTime(entry, "updatedAt") ?? (yield* DateTime.now);
+      const generated =
+        entry["type"] === "message" ||
+        entry["type"] === "reasoning" ||
+        entry["type"] === "checkpoint";
+      const itemBase = {
+        id: idAllocator.derive.turnItemFromProviderItem(itemIdentity),
+        threadId,
+        ...attribution,
+        providerThreadId: state.thread.id,
+        nativeItemRef: manualCompaction ? null : nativeRef(nativeItemId),
+        parentItemId: null,
+        ordinal: 0,
+        startedAt: null,
+        completedAt: (generated ? !streaming : vibeEffectSettled(entry)) ? timestamp : null,
+        updatedAt: timestamp,
+      };
       if (entry["type"] !== "message") {
-        const timestamp = entryTime(entry, "updatedAt") ?? (yield* DateTime.now);
-        const projected = vibeHistoryTurnItem(
-          {
-            id: idAllocator.derive.turnItemFromProviderItem(itemIdentity),
-            threadId,
-            ...attribution,
-            providerThreadId: state.thread.id,
-            nativeItemRef: manualCompaction ? null : nativeRef(nativeItemId),
-            parentItemId: null,
-            ordinal: 0,
-            startedAt: null,
-            completedAt:
-              ((entry["type"] === "reasoning" || entry["type"] === "checkpoint") && !streaming) ||
-              vibeEffectSettled(entry)
-                ? timestamp
-                : null,
-            updatedAt: timestamp,
-          },
-          entry,
-        );
+        const projected = vibeHistoryTurnItem(itemBase, entry);
         const turnItem =
           projected?.type === "compaction"
             ? {
@@ -532,7 +545,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (turnItem?.type === "todo_list" && turnItem.nodeId) {
           yield* emit({
             type: "plan.updated",
-            driver: VIBE_PROVIDER,
             plan: {
               id: turnItem.planId,
               threadId,
@@ -553,9 +565,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           turnItem.completedAt === null &&
           observed?.turn.completedAt === null
         ) {
-          yield* Effect.forEach(runningCommandEvents(turnItem, entry, update), emit, {
-            discard: true,
-          });
+          yield* emitAll(runningCommandEvents(turnItem, entry, update));
           return;
         }
         if (turnItem?.type === "dynamic_tool") {
@@ -568,7 +578,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           });
           return;
         }
-        if (turnItem) yield* emit({ type: "turn_item.updated", driver: VIBE_PROVIDER, turnItem });
+        if (turnItem) yield* emit({ type: "turn_item.updated", turnItem });
         return;
       }
       const role = nonEmpty(entry["role"]);
@@ -577,29 +587,18 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (role !== "assistant") return;
       const text = entryText(entry);
       if (!text) return;
-      const messageId = idAllocator.derive.messageFromProviderItem(itemIdentity);
-      const turnItemId = idAllocator.derive.turnItemFromProviderItem(itemIdentity);
-      const timestamp = entryTime(entry, "updatedAt") ?? (yield* DateTime.now);
       const base = {
-        id: turnItemId,
-        threadId,
-        ...attribution,
-        providerThreadId: state.thread.id,
-        nativeItemRef: nativeRef(nativeItemId),
-        parentItemId: null,
-        ordinal: 0,
+        ...itemBase,
         status: streaming ? ("running" as const) : ("completed" as const),
         title: null,
-        startedAt: null,
-        completedAt: streaming ? null : timestamp,
-        updatedAt: timestamp,
+        streaming,
       };
       if (
         state.activeTurn?.input?.runtimePolicy.interactionMode === "plan" &&
         state.activeTurn.nativeTurnId === nativeTurnId &&
         attribution.nodeId
       ) {
-        const planId = PlanId.make(`vibe-plan-${turnItemId}`);
+        const planId = PlanId.make(`vibe-plan-${itemBase.id}`);
         const plan = {
           id: planId,
           threadId,
@@ -612,61 +611,62 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (previous && previous.id !== planId) {
           yield* emit({
             type: "plan.updated",
-            driver: VIBE_PROVIDER,
             plan: { ...previous, status: "superseded" },
           });
         }
         state.activeTurn.proposal = plan;
         yield* emit({
           type: "plan.updated",
-          driver: VIBE_PROVIDER,
           plan: { ...plan, status: "draft" },
         });
         yield* emit({
           type: "turn_item.updated",
-          driver: VIBE_PROVIDER,
-          turnItem: {
-            ...base,
-            type: "proposed_plan",
-            planId,
-            markdown: text,
-            streaming,
-          },
+          turnItem: { ...base, type: "proposed_plan", planId, markdown: text },
         });
         return;
       }
-      const message: OrchestrationV2ConversationMessage = {
-        createdBy: "agent",
-        creationSource: "provider",
-        id: messageId,
-        threadId,
-        runId: attribution.runId,
-        nodeId: attribution.nodeId,
-        role: "assistant",
-        text,
-        attachments: [],
-        streaming,
-        createdAt: entryTime(entry, "createdAt") ?? timestamp,
-        updatedAt: timestamp,
-      };
-      const item = {
-        ...base,
-        type: "assistant_message" as const,
-        messageId,
-        text,
-        textOmitted: true as const,
-        streaming,
-      };
-      yield* emit({ type: "message.updated", driver: VIBE_PROVIDER, message });
+      const messageId = idAllocator.derive.messageFromProviderItem(itemIdentity);
+      yield* emit({
+        type: "message.updated",
+        message: {
+          createdBy: "agent",
+          creationSource: "provider",
+          id: messageId,
+          threadId,
+          runId: attribution.runId,
+          nodeId: attribution.nodeId,
+          role: "assistant",
+          text,
+          attachments: [],
+          streaming,
+          createdAt: entryTime(entry, "createdAt") ?? timestamp,
+          updatedAt: timestamp,
+        },
+      });
       yield* emit({
         type: "turn_item.updated",
-        driver: VIBE_PROVIDER,
-        turnItem: item as OrchestrationV2TurnItem,
+        turnItem: { ...base, type: "assistant_message", messageId, text, textOmitted: true },
       });
     });
 
     const now = yield* DateTime.now;
     const providerSessionId = input.providerSessionId;
+    /** The parts of a T3 thread that a new native session starts with. */
+    const newProviderThread = (nativeThreadId: string, createdAt: DateTime.Utc) => ({
+      id: idAllocator.derive.providerThread({
+        driver: VIBE_PROVIDER,
+        providerInstanceId: options.instanceId,
+        nativeThreadId,
+      }),
+      driver: VIBE_PROVIDER,
+      ownerNodeId: null,
+      nativeConversationHeadRef: null,
+      firstRunOrdinal: null,
+      lastRunOrdinal: null,
+      handoffIds: [],
+      forkedFrom: null,
+      createdAt,
+    });
     const providerSession: OrchestrationV2ProviderSession = {
       id: providerSessionId,
       driver: VIBE_PROVIDER,
@@ -773,12 +773,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       }
       yield* emit({
         type: "prompt_suggestion.updated",
-        driver: VIBE_PROVIDER,
         threadId: turnInput.threadId,
         runId: turnInput.runId,
         text,
       });
     });
+
+    const isBusy = () =>
+      Boolean(state.activeTurn || state.startingRun || requests.pending.size || hasLiveChild());
 
     const hasBackgroundWork = () =>
       chain !== undefined || hasLiveChild() || !backgroundProcesses.isEmpty();
@@ -792,7 +794,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       state.thread = { ...state.thread, status, updatedAt };
       yield* emit({
         type: "provider_thread.updated",
-        driver: VIBE_PROVIDER,
         providerThread: state.thread,
       });
     });
@@ -807,7 +808,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       yield* updateThread("idle", undefined);
       yield* emit({
         type: "turn.terminal",
-        driver: VIBE_PROVIDER,
         providerThreadId: turn.providerThreadId,
         providerTurnId: turn.id,
         runOrdinal: owner.run.ordinal,
@@ -833,7 +833,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           expectedRevision: owner.goal.revision,
           status: "paused",
         })
-        .pipe(Effect.timeoutOption("3 seconds"), Effect.orElseSucceed(Option.none));
+        .pipe(answerWithin("3 seconds"));
       if (chain === owner && Option.isSome(paused)) yield* projectGoal(paused.value.goal);
     });
 
@@ -843,7 +843,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     ) {
       const read = yield* owner.client
         .goalGet({ sessionId: owner.sessionId })
-        .pipe(Effect.timeoutOption("3 seconds"), Effect.orElseSucceed(Option.none));
+        .pipe(answerWithin("3 seconds"));
       if (chain !== owner || owner.waiting !== turn) return;
       if (Option.isSome(read)) {
         const current = read.value.goal ?? null;
@@ -929,7 +929,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         };
         yield* emit({
           type: "provider_thread.updated",
-          driver: VIBE_PROVIDER,
           providerThread: state.thread,
         });
         yield* contextMeter.refreshWindow(nativeSessionId);
@@ -942,7 +941,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           const { providerTurn } = migrated;
           state.activeTurn = migrated;
           state.observedTurns.set(active.nativeTurnId, { turn: providerTurn, run: active.run });
-          yield* emit({ type: "provider_turn.updated", driver: VIBE_PROVIDER, providerTurn });
+          yield* emit({ type: "provider_turn.updated", providerTurn });
         }
       }
 
@@ -1005,11 +1004,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const turn = asRecord(record["turn"]);
       const nativeTurnId = nonEmpty(turn?.["id"]);
       if (!nativeTurnId || !state.thread) return;
-      yield* Effect.forEach(
-        steerReceipts.read(nativeTurnId, nonEmpty(turn?.["inputEntryId"])),
-        emit,
-        { discard: true },
-      );
+      yield* emitAll(steerReceipts.read(nativeTurnId, nonEmpty(turn?.["inputEntryId"])));
       const startedAt =
         entryTime(turn ?? {}, "startedAt") ?? persistedTurn?.startedAt ?? (yield* DateTime.now);
       const providerTurnId =
@@ -1069,7 +1064,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (state.activeTurn?.providerTurn !== providerTurn) return;
       yield* emit({
         type: "provider_turn.updated",
-        driver: VIBE_PROVIDER,
         providerTurn,
       });
     });
@@ -1189,21 +1183,18 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (tracked.proposal) {
         yield* emit({
           type: "plan.updated",
-          driver: VIBE_PROVIDER,
           plan: {
             ...tracked.proposal,
             status: terminalStatus === "completed" ? "active" : "superseded",
           },
         });
       }
-      yield* Effect.forEach(
+      yield* emitAll(
         steerReceipts.ended(
           nativeTurnId,
           nonEmpty(turn?.["inputEntryId"]),
           terminalStatus === "completed",
         ),
-        emit,
-        { discard: true },
       );
       const completedTurn = {
         ...providerTurn,
@@ -1213,7 +1204,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       state.observedTurns.set(nativeTurnId, { turn: completedTurn, run });
       yield* emit({
         type: "provider_turn.updated",
-        driver: VIBE_PROVIDER,
         providerTurn: completedTurn,
       });
       const replaced = replacedTurnIds.delete(nativeTurnId);
@@ -1242,7 +1232,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (replaced) return;
       yield* emit({
         type: "turn.terminal",
-        driver: VIBE_PROVIDER,
         providerThreadId: state.thread.id,
         providerTurnId,
         runOrdinal,
@@ -1506,11 +1495,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       params: unknown,
     ) {
       if (method !== "callback/call") {
-        return yield* new VibeAppServerError.VibeAppServerRequestError({
-          method,
-          code: "method_not_found",
-          detail: "Unsupported vibe-app-server request.",
-        });
+        return yield* unsupportedRequest(method);
       }
       const callback = vibeCallback(params);
       if (!callback) return refuseVibeCallback(params);
@@ -1901,21 +1886,16 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     ) {
       const planning = ensureInput.runtimePolicy.interactionMode === "plan";
       if (chain || connection.closing || (connection.planning ?? planning) === planning) return;
-      if (state.activeTurn || state.startingRun || requests.pending.size || hasLiveChild()) {
+      if (isBusy()) {
         return yield* keepsNativeThread(
           ensureInput,
-          new VibeModeUnavailableError({
-            detail: "Wait for Vibe to finish before changing Plan mode.",
-          }),
+          "Wait for Vibe to finish before changing Plan mode.",
         );
       }
       if (!backgroundProcesses.isEmpty()) {
         return yield* keepsNativeThread(
           ensureInput,
-          new VibeModeUnavailableError({
-            detail:
-              "Changing Plan mode would end the commands Vibe runs in the background. Wait for them to finish, or press Stop, then send the message again.",
-          }),
+          "Changing Plan mode would end the commands Vibe runs in the background. Wait for them to finish, or press Stop, then send the message again.",
         );
       }
       yield* replaceConnection(connection.interactive).pipe(
@@ -1941,9 +1921,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       return (
         !connection.closing &&
         connection.toolsFingerprint !== (mcpSession?.tools?.fingerprint ?? "") &&
-        !state.activeTurn &&
-        !state.startingRun &&
-        requests.pending.size === 0 &&
+        !isBusy() &&
         !hasBackgroundWork() &&
         state.thread?.goal?.status !== "active"
       );
@@ -2146,17 +2124,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (!readOnly) {
           return yield* keepsNativeThread(
             ensureInput,
-            new VibeModeUnavailableError({
-              detail:
-                "Vibe could not confirm read-only tools for Plan mode. If bypass_tool_permissions is on in your Vibe settings, turn it off or leave Plan mode.",
-            }),
+            "Vibe could not confirm read-only tools for Plan mode. If bypass_tool_permissions is on in your Vibe settings, turn it off or leave Plan mode.",
           );
         }
       } else {
         // Vibe's own settings can overrule the mode asked for, so T3 must not show it unconfirmed.
         const response = yield* attached.client
           .request("runtime/read", { sessionId: nativeThreadId })
-          .pipe(Effect.timeoutOption("5 seconds"), Effect.orElseSucceed(Option.none));
+          .pipe(answerWithin("5 seconds"));
         const problem = vibePermissionProblem(agent, Option.getOrUndefined(response));
         if (problem) return yield* keepsNativeThread(ensureInput, problem);
         attached.runtimeMode = ensureInput.runtimePolicy.runtimeMode;
@@ -2196,21 +2171,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       contextMeter.adopt(nativeState.session, watermark);
       yield* contextMeter.loadWindow(nativeThreadId);
       const thread: OrchestrationV2ProviderThread = {
-        ...(ensureInput.existingProviderThread ?? {
-          id: idAllocator.derive.providerThread({
-            driver: VIBE_PROVIDER,
-            providerInstanceId: options.instanceId,
-            nativeThreadId,
-          }),
-          driver: VIBE_PROVIDER,
-          ownerNodeId: null,
-          nativeConversationHeadRef: null,
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
-          createdAt: updatedAt,
-        }),
+        ...(ensureInput.existingProviderThread ?? newProviderThread(nativeThreadId, updatedAt)),
         contextUsage: contextMeter.snapshot(),
         providerInstanceId: options.instanceId,
         providerSessionId,
@@ -2257,7 +2218,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       state.thread = thread;
       yield* emit({
         type: "provider_thread.updated",
-        driver: VIBE_PROVIDER,
         providerThread: thread,
       });
       yield* updateProcesses(nativeState.backgroundProcesses, watermark, true);
@@ -2428,7 +2388,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             sessionId,
             approvalPolicy: agent.autoApprove ? "auto-approve" : agent.agent,
           })
-          .pipe(Effect.timeoutOption("5 seconds"), Effect.orElseSucceed(Option.none));
+          .pipe(answerWithin("5 seconds"));
         const problem = vibePermissionProblem(agent, Option.getOrUndefined(response));
         const previous = connection.runtimeMode ?? "full-access";
         connection.runtimeMode = runtimeMode;
@@ -2454,9 +2414,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       context: string,
       run: RunIdentity,
     ) {
-      const snapshot = yield* connection.client
-        .sessionRead({ sessionId: nativeSessionId, history: null, turns: { limit: 10 } })
-        .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+      const snapshot = yield* readSession(connection.client, {
+        sessionId: nativeSessionId,
+        history: null,
+        turns: { limit: 10 },
+      });
       const { session, turns, activeCallbacks, turnQueue } = snapshot.state;
       const generation = snapshot.runtimeGeneration;
       if (
@@ -2584,20 +2546,18 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         state.observedTurns.size === 0 &&
         history.entries.size === 0;
       if (switchMode) {
-        if (state.activeTurn || state.startingRun || requests.pending.size || hasLiveChild())
+        if (isBusy())
           return yield* adapterError("Wait for Vibe to finish before changing the goal.");
         if (!backgroundProcesses.isEmpty())
           return yield* adapterError(
             "Starting or leaving a goal would end the commands Vibe runs in the background. Wait for them to finish, or press Stop, then send the message again.",
           );
         if (!interactive && connection.attachedSessionId) {
-          const current = yield* connection.client
-            .sessionRead({
-              sessionId: connection.attachedSessionId,
-              history: null,
-              turns: { limit: 10 },
-            })
-            .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          const current = yield* readSession(connection.client, {
+            sessionId: connection.attachedSessionId,
+            history: null,
+            turns: { limit: 10 },
+          });
           if (
             current.state.session.id !== connection.attachedSessionId ||
             current.state.session.goal?.status === "active" ||
@@ -2937,11 +2897,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
               providerTurnId: steerInput.providerTurnId,
             });
           }
-          yield* Effect.forEach(
-            steerReceipts.refused(messageId, steerInput.requeuedIfUnread === true),
-            emit,
-            { discard: true },
-          );
+          yield* emitAll(steerReceipts.refused(messageId, steerInput.requeuedIfUnread === true));
           return yield* protocolError(cause);
         }
         if (delivery._tag === "Success" && Option.isSome(delivery.success)) {
@@ -2951,7 +2907,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const now = yield* DateTime.now;
         yield* emit({
           type: "turn_item.updated",
-          driver: VIBE_PROVIDER,
           turnItem: {
             id: idAllocator.derive.runSignalTurnItem({
               runId: steerInput.runId,
@@ -3055,9 +3010,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     )(function* (interruptInput) {
       const nativeSessionId = sessionIdOf();
       if (!nativeSessionId) {
-        return yield* new ProviderAdapter.ProviderAdapterSessionStoppedError({
-          driver: VIBE_PROVIDER,
-        });
+        return yield* sessionStopped();
       }
       const activeTurn = state.activeTurn;
       const owner = chain;
@@ -3157,7 +3110,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (!recovered || state.recoveredStop !== recovered) return;
       const recent = yield* attached.client
         .sessionRead({ sessionId: nativeSessionId, history: null, turns: { limit: 500 } })
-        .pipe(Effect.timeoutOption("2 seconds"), Effect.orElseSucceed(Option.none));
+        .pipe(answerWithin("2 seconds"));
       if (state.recoveredStop !== recovered) return;
       if (
         Option.isNone(recent) ||
@@ -3247,9 +3200,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             state.activeTurn?.providerTurn.id !== runtimeRequest.providerTurnId
           )
             return yield* adapterError("This Vibe goal request is no longer active.");
-          const fresh = yield* owner.client
-            .sessionRead({ sessionId, history: { limit: 500 }, turns: { limit: 10 } })
-            .pipe(Effect.timeout("5 seconds"), Effect.mapError(protocolError));
+          const fresh = yield* readSession(owner.client, {
+            sessionId,
+            history: { limit: 500 },
+            turns: { limit: 10 },
+          });
           if (
             chain !== owner ||
             owner.stopping ||
@@ -3528,29 +3483,19 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             modelSelection: forkInput.modelSelection ?? input.modelSelection,
             runtimePolicy,
             existingProviderThread: {
-              id: idAllocator.derive.providerThread({
-                driver: VIBE_PROVIDER,
-                providerInstanceId: options.instanceId,
-                nativeThreadId: forked.id,
-              }),
-              driver: VIBE_PROVIDER,
+              ...newProviderThread(forked.id, now),
               providerInstanceId: options.instanceId,
               providerSessionId,
               appThreadId: forkInput.targetThreadId,
               ownerNodeId: forkInput.ownerNodeId ?? null,
               nativeThreadRef: nativeRef(forked.id),
-              nativeConversationHeadRef: null,
               status: "idle",
-              firstRunOrdinal: null,
-              lastRunOrdinal: null,
-              handoffIds: [],
               forkedFrom: {
                 providerThreadId: source.id,
                 ...(forkInput.providerTurnId === undefined
                   ? {}
                   : { providerTurnId: forkInput.providerTurnId }),
               },
-              createdAt: now,
               updatedAt: now,
             },
           });
@@ -3625,12 +3570,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       // Vibe reuses a model connection for 30 seconds after its last answer, even a dead one, and
       // then waits up to 12 minutes for the next answer.
       releaseOnNetworkChange: Effect.sync(
-        () =>
-          !state.activeTurn &&
-          !state.startingRun &&
-          !state.adoptingThread &&
-          requests.pending.size === 0 &&
-          !hasBackgroundWork(),
+        () => !isBusy() && !state.adoptingThread && !hasBackgroundWork(),
       ),
       backgroundTasksEndWithProcess: true,
       respondToRuntimeRequest,

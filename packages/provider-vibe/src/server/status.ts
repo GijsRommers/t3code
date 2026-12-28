@@ -24,6 +24,7 @@ import type { AccountView, ConfigView, VibeAppServerClient } from "@t3tools/vibe
 import {
   DEFAULT_VIBE_MODEL,
   VIBE_DEFAULT_BINARY,
+  withoutVibeServers,
   withVibeAppServerClient,
 } from "./appServerSupport.ts";
 import { VIBE_BUILTIN_COMMANDS } from "./catalog.ts";
@@ -271,12 +272,7 @@ const probeVibeAppServer = Effect.fn("VibeStatus.probeVibeAppServer")(function* 
       {
         settings,
         cwd: probeCwd,
-        // `disabledTools` hides MCP tools, but Vibe would still start the user's MCP servers.
-        environment: {
-          ...environment,
-          VIBE_ENABLE_MCP: "false",
-          VIBE_ENABLE_CONNECTORS: "false",
-        },
+        environment: withoutVibeServers(environment),
         clientName: "t3-code-provider-probe",
       },
       (client, serverInfo) =>

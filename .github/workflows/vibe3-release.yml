@@ -32,7 +32,7 @@ jobs:
             runner: ubuntu-24.04
             script: dist:desktop:linux
           - name: mac-arm64
-            runner: macos-15
+            runner: macos-26
             script: dist:desktop:dmg:arm64
           - name: windows-x64
             runner: windows-2022

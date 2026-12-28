@@ -21,7 +21,7 @@ Vibe3 follows T3 Code's `main` branch and adds [Mistral Vibe](../docs/user/provi
 
 Linux: download the AppImage from the [latest release](https://github.com/GijsRommers/vibe3/releases/latest), make it executable and open it. It needs glibc 2.39 or newer, such as Ubuntu 24.04. The app tells you when an update is ready.
 
-Mac with Apple silicon: download the `.dmg` from the same page. It isn't signed with an Apple certificate, so macOS blocks it the first time. Open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. The Mac app can't update itself: download new versions here.
+Mac with Apple silicon: download the `.dmg` from the same page. It isn't signed by an Apple developer account, so macOS blocks it the first time. Open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. The app tells you when an update is ready.
 
 Windows: download and run the `.exe`. It isn't signed, so SmartScreen warns you the first time: choose **More info**, then **Run anyway**. The app tells you when an update is ready.
 

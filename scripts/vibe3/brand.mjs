@@ -97,6 +97,10 @@ replace(
   ['homepage: "https://t3.codes"', `homepage: "https://github.com/${REPOSITORY}"`],
   ['author: "T3 Tools"', `author: "${NAME} contributors"`],
   ['"T3 Tools <hello@t3.codes>"', `"${NAME} contributors"`],
+  [
+    '...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),',
+    '...(process.env.VIBE3_MAC_KEYCHAIN ? { identity: "-", sign: path.join(repoRoot, "scripts/vibe3/sign-mac.mjs") } : {}),',
+  ],
   // The .deb would replace T3 Code's own t3code package.
   ['target === "AppImage" ? [target, "deb"] : [target]', "[target]"],
 );

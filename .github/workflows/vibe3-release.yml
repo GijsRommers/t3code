@@ -69,14 +69,29 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: until gh run download "$GITHUB_RUN_ID" --name wsl-server --dir wsl-server; do sleep 15; done
 
+      - name: Load the Mac certificate
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.VIBE3_MAC_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.VIBE3_MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/vibe3.keychain-db"
+          password=$(openssl rand -hex 16)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/vibe3.p12"
+          security import "$RUNNER_TEMP/vibe3.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/vibe3.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          echo "VIBE3_MAC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
       - name: Build
         env:
           BUILD: ${{ inputs.build }}
         run: |
           [[ "$BUILD" =~ ^[1-9][0-9]*$ ]] || { echo "::error::The build number must be a whole number."; exit 1; }
           export T3CODE_DESKTOP_VERSION="$(jq -r .version apps/desktop/package.json)-vibe.$BUILD"
-          # The build reads its update feed from GITHUB_REPOSITORY. An unsigned Mac app can't update itself.
-          if [[ "$RUNNER_OS" == macOS ]]; then unset GITHUB_REPOSITORY; fi
           if [[ "$RUNNER_OS" == Windows ]]; then
             export T3CODE_DESKTOP_WSL_RUNTIME="$(cygpath -w "$PWD/wsl-server/t3-$T3CODE_DESKTOP_VERSION-linux-x64.tar.gz")"
           fi
@@ -113,8 +128,9 @@ jobs:
           path: |
             release/*.AppImage
             release/*.dmg
+            release/*.zip
             release/*.exe
-            release/*.exe.blockmap
+            release/*.blockmap
             release/latest*.yml
           if-no-files-found: error
           compression-level: 0

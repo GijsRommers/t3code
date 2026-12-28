@@ -2653,6 +2653,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     const compactThread: ProviderAdapter.ProviderAdapterSessionRuntime["compactThread"] = Effect.fn(
       "VibeAdapter.compactThread",
     )(function* (turnInput) {
+      if (turnInput.runtimePolicy.interactionMode === "plan")
+        return yield* adapterError(PLAN_MODE_UNSUPPORTED);
       if (connection.attachedSessionId === undefined) {
         yield* adoptThread({
           threadId: turnInput.threadId,

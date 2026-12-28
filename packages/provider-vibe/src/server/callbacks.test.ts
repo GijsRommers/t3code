@@ -25,4 +25,48 @@ describe("native Vibe callbacks", () => {
       }),
     ).toBeUndefined();
   });
+
+  const approval = (detail: Record<string, unknown>) =>
+    vibeCallback({ callback: { callbackId: "a", detail: { kind: "approval", ...detail } } });
+
+  it("says what a remembering answer covers", () => {
+    const labels = approval({
+      effect: { kind: "shell", input: { command: "rm old.txt" } },
+      choices: ["approve", "approve_for_session", "approve_permanently"],
+      grantScopes: {
+        approve_for_session: [{ kind: "exact_command" }],
+        approve_permanently: [{ kind: "command_prefix", subject: "rm" }],
+      },
+    })?.options?.map((option) => option.label);
+    expect(labels).toEqual([
+      "Allow once",
+      "Allow for this session: this exact command",
+      'Always allow, in every project: commands starting with "rm"',
+    ]);
+  });
+
+  it("never hides a scope it cannot name", () => {
+    for (const scopes of [undefined, [], [{ kind: "new_kind", subject: "x" }], [{ kind: "tool" }]])
+      expect(
+        approval({
+          choices: ["approve_permanently"],
+          grantScopes: { approve_permanently: scopes },
+        })?.options?.[0]?.label,
+      ).toContain("more than this request");
+  });
+
+  it("shows the arguments of calls that have no command or path", () => {
+    const prompt = approval({
+      effect: {
+        kind: "generic",
+        display: { message: "process ab12" },
+        input: { processId: "ab12", input: "rm -rf build" },
+      },
+    })?.prompt;
+    expect(prompt).toContain("process ab12");
+    expect(prompt).toContain("rm -rf build");
+    expect(
+      approval({ effect: { toolName: "x", input: { text: "y".repeat(5_000) } } })?.prompt,
+    ).toContain("more characters not shown");
+  });
 });

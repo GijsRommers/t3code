@@ -16,6 +16,60 @@ const approvalChoices = new Map<string, ProviderApprovalOption>([
   ["cancel_turn", { decision: "cancel", label: "Cancel turn" }],
 ]);
 
+const grantScopeText: Record<string, (subject: string) => string> = {
+  reads_under: (subject) => `reading files under ${subject}`,
+  paths_under: (subject) => `files under ${subject}`,
+  path: (subject) => subject,
+  command_prefix: (subject) => `commands starting with "${subject}"`,
+  exact_call: (subject) => `this exact change to ${subject}`,
+  tool: (subject) => `every ${subject} call`,
+  permission: (subject) => subject,
+};
+
+/** What a remembering answer covers, in Vibe's own terms. Undefined when Vibe does not say all of it. */
+function grantText(scopes: unknown): string | undefined {
+  if (!Array.isArray(scopes) || scopes.length === 0) return undefined;
+  const parts: string[] = [];
+  for (const value of scopes) {
+    const scope = asRecord(value);
+    const kind = nonBlank(scope?.["kind"]);
+    const subject = nonBlank(scope?.["subject"]);
+    if (kind === "exact_command") parts.push("this exact command");
+    else if (kind === "workspace_edits") parts.push("all edits inside this workspace");
+    else {
+      const text = kind !== undefined && subject ? grantScopeText[kind]?.(subject) : undefined;
+      if (text === undefined) return undefined;
+      parts.push(text);
+    }
+  }
+  return parts.join(", ");
+}
+
+/** Names the scope in the label itself: phones have no tooltip to show a warning in. */
+function withGrantScope(option: ProviderApprovalOption, scopes: unknown): ProviderApprovalOption {
+  if (option.decision !== "acceptForSession" && option.decision !== "acceptAlways") return option;
+  const covered = grantText(scopes) ?? "more than this request (Vibe did not say what)";
+  return {
+    ...option,
+    label:
+      option.decision === "acceptAlways"
+        ? `Always allow, in every project: ${covered}`
+        : `Allow for this session: ${covered}`,
+  };
+}
+
+const MAX_INPUT_CHARS = 4_000;
+
+/** The arguments of a call whose card would otherwise only name the tool. */
+function inputText(input: unknown): string | undefined {
+  const record = asRecord(input);
+  if (!record || Object.keys(record).length === 0) return undefined;
+  const text = JSON.stringify(record, null, 2);
+  return text.length <= MAX_INPUT_CHARS
+    ? text
+    : `${text.slice(0, MAX_INPUT_CHARS)}\n[cut: ${text.length - MAX_INPUT_CHARS} more characters not shown]`;
+}
+
 /** Vibe's approval result for a T3 decision. A decision Vibe does not know cancels the turn. */
 export function vibeApprovalResult(
   decision: ProviderApprovalDecision | undefined,
@@ -79,14 +133,19 @@ export function vibeCallback(params: unknown) {
           ? "file-change"
           : "permission";
   const display = asRecord(effect?.["display"]);
+  const named = nonBlank(display?.["message"]) ?? nonBlank(effect?.["toolName"]);
   const prompt =
-    command ?? filePath ?? nonBlank(display?.["message"]) ?? nonBlank(effect?.["toolName"]);
+    command ??
+    filePath ??
+    ([named, inputText(effect?.["input"])].filter((part) => part !== undefined).join("\n") ||
+      undefined);
   const reason = nonBlank(detail?.["reason"]);
   const choices = detail?.["choices"];
+  const grantScopes = asRecord(detail?.["grantScopes"]);
   const options = Array.isArray(choices)
     ? choices.flatMap((choice: unknown) => {
         const option = typeof choice === "string" ? approvalChoices.get(choice) : undefined;
-        return option ? [option] : [];
+        return option ? [withGrantScope(option, grantScopes?.[choice as string])] : [];
       })
     : undefined;
   return {

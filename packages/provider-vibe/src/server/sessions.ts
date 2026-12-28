@@ -14,8 +14,14 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-const SESSION_PAGE_SIZE = 500;
-const HISTORY_PAGE_SIZE = 500;
+const PAGE_SIZE = 500;
+
+export function repeatedCursor(seen: Set<string>, cursor: string | null) {
+  if (cursor === null) return false;
+  if (seen.has(cursor)) return true;
+  seen.add(cursor);
+  return false;
+}
 
 export interface VibeInstallation {
   readonly settings: VibeSettings;
@@ -105,7 +111,7 @@ export const listVibeSessions = Effect.fn("VibeSessions.list")(function* (
   do {
     const page: Effect.Success<ReturnType<typeof client.sessionList>> = yield* client.sessionList({
       cursor,
-      limit: SESSION_PAGE_SIZE,
+      limit: PAGE_SIZE,
     });
     for (const session of page.items) {
       if (!session.cwd?.trim() || session.updatedAt === undefined) continue;
@@ -119,8 +125,7 @@ export const listVibeSessions = Effect.fn("VibeSessions.list")(function* (
       });
     }
     cursor = page.nextCursor ?? null;
-    if (cursor !== null && cursors.has(cursor)) return { sessions, truncated: true };
-    if (cursor !== null) cursors.add(cursor);
+    if (repeatedCursor(cursors, cursor)) return { sessions, truncated: true };
   } while (cursor !== null);
   return { sessions, truncated: false };
 });
@@ -153,7 +158,7 @@ export const readVibeSession = Effect.fn("VibeSessions.read")(function* (
   do {
     // Pages run newest to oldest; entries within a page run oldest to newest.
     const page: Effect.Success<ReturnType<typeof client.sessionHistoryList>> =
-      yield* client.sessionHistoryList({ sessionId: session.id, limit: HISTORY_PAGE_SIZE, cursor });
+      yield* client.sessionHistoryList({ sessionId: session.id, limit: PAGE_SIZE, cursor });
     recordCount += page.items.length;
     if (recordCount > limits.records) return "limit" as const;
     for (const item of page.items.toReversed()) {
@@ -176,8 +181,7 @@ export const readVibeSession = Effect.fn("VibeSessions.read")(function* (
       }
     }
     cursor = page.nextCursor ?? null;
-    if (cursor !== null && cursors.has(cursor)) return "limit" as const;
-    if (cursor !== null) cursors.add(cursor);
+    if (repeatedCursor(cursors, cursor)) return "limit" as const;
   } while (cursor !== null);
   latest.reverse();
   const messages =

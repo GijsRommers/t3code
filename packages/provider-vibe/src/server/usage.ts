@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { VibeSettings } from "../settings.ts";
 import { withVibeAppServerClient } from "./appServerSupport.ts";
-import { resolveVibeHome } from "./sessions.ts";
+import { repeatedCursor, resolveVibeHome } from "./sessions.ts";
 
 const SCAN_DEADLINE_MS = 19_000;
 
@@ -51,8 +51,7 @@ const readVibeUsage = Effect.fn("VibeUsage.read")(function* (
       .pipe(Effect.timeout(remaining), Effect.result);
     if (listed._tag === "Failure") {
       if (cursor === null) return yield* listed.failure;
-      partial = true;
-      break;
+      return { records, partial: true };
     }
     const page: Effect.Success<ReturnType<typeof client.sessionList>> = listed.success;
     const pageRecords = yield* Effect.forEach(
@@ -106,13 +105,7 @@ const readVibeUsage = Effect.fn("VibeUsage.read")(function* (
     records.push(...pageRecords.filter((record) => record !== undefined));
     // Vibe ranks sessions by bumpedAt, while usage is attributed to updatedAt.
     cursor = page.nextCursor ?? null;
-    if (cursor !== null) {
-      if (cursors.has(cursor)) {
-        partial = true;
-        break;
-      }
-      cursors.add(cursor);
-    }
+    if (repeatedCursor(cursors, cursor)) return { records, partial: true };
   } while (cursor !== null);
   return { records, partial };
 });

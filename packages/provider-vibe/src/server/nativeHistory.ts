@@ -15,6 +15,7 @@ import { stripT3PromptInstructions } from "@t3tools/provider-core/server/orchest
 import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import { adapterError, protocolError } from "./errors.ts";
 import { entryTime, isOpenHistoryEntry } from "./historyItems.ts";
+import { repeatedCursor } from "./sessions.ts";
 import { asRecord, entryText, nonEmpty } from "./record.ts";
 
 // Resume needs a visible native user entry as a rewind anchor. The display
@@ -31,17 +32,16 @@ export const vibeHistoryPages = (sessionId: string, client: VibeAppServerClient)
       const page = yield* client
         .sessionHistoryList({ sessionId, limit: 500, cursor })
         .pipe(Effect.mapError(protocolError));
-      const next = page.nextCursor;
-      if (next != null && seen.has(next))
+      const next = page.nextCursor ?? null;
+      if (repeatedCursor(seen, next))
         return yield* protocolError("Vibe history pagination repeated a cursor.");
-      if (next != null) seen.add(next);
       const entries = page.items.flatMap((item) => {
         const entry = asRecord(item);
         return entry ? [entry] : [];
       });
       return [
         [entries],
-        next == null ? Option.none() : Option.some({ cursor: next, seen }),
+        next === null ? Option.none() : Option.some({ cursor: next, seen }),
       ] as const;
     }),
   );

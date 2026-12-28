@@ -9,6 +9,9 @@ type WithoutDriver<Event> = Event extends unknown ? Omit<Event, "driver"> : neve
 export type VibeEvent = WithoutDriver<ProviderAdapter.ProviderAdapterEvent>;
 export type VibeEmit = (event: VibeEvent) => Effect.Effect<void>;
 
+export const isTurnTerminalNotification = (method: string) =>
+  method === "turn/completed" || method === "turn/interrupted" || method === "turn/failed";
+
 export const nativeRef = (nativeId: string) => ({
   driver: VIBE_PROVIDER,
   nativeId,

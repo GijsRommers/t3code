@@ -303,10 +303,7 @@ export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(fu
   );
 });
 
-/**
- * Maps T3's runtime policy to Vibe's agent (permission mode). `full-access`
- * requests `autoApprove`. Vibe's managed configuration can keep approvals enabled.
- */
+/** Vibe's agent, its permission mode. Vibe's managed configuration can keep approvals on. */
 export function vibeAgentForRuntimeMode(runtimeMode: RuntimeMode): {
   readonly agent: string;
   readonly autoApprove: boolean;

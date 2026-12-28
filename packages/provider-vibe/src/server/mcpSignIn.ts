@@ -16,6 +16,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { type PendingMcpSignIn, relayMcpOAuthCallback } from "./mcpOAuthCallback.ts";
 import { sessionStopped } from "./errors.ts";
+import { isTurnTerminalNotification } from "./events.ts";
 import { asRecord, nonEmpty } from "./record.ts";
 import { vibeMcpServerName } from "./sessionTools.ts";
 
@@ -36,7 +37,6 @@ interface VibeMcpLogin {
   portInUse?: true;
 }
 
-const TURN_ENDS = new Set(["turn/completed", "turn/interrupted", "turn/failed"]);
 const decodeMcpState = Schema.decodeUnknownOption(McpState);
 
 const signInPage = (value: string | undefined): VibeMcpLogin["page"] => {
@@ -303,7 +303,7 @@ export const makeVibeMcpSignIn = Effect.fn("makeVibeMcpSignIn")(function* (optio
             ? Effect.void
             : inSession((session) => report(session, state.value));
         }
-        return TURN_ENDS.has(method) ? sync : Effect.void;
+        return isTurnTerminalNotification(method) ? sync : Effect.void;
       }),
     /** Versions without `mcp/read` have no sign-in either, so they report nothing. */
     onAttached: sync,

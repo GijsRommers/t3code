@@ -79,7 +79,7 @@ import {
   vibeProcessWakeDetail,
 } from "./backgroundProcesses.ts";
 import { makeVibeChildThreads } from "./childThreads.ts";
-import { nativeRef, type VibeEmit, type VibeEvent } from "./events.ts";
+import { isTurnTerminalNotification, nativeRef, type VibeEmit, type VibeEvent } from "./events.ts";
 import { makeVibeMcpSignIn } from "./mcpSignIn.ts";
 import {
   emitAssistantMessage,
@@ -89,6 +89,7 @@ import {
   settledHistoryEntry,
   vibeEffectSettled,
   vibeHistoryTurnItem,
+  type HistoryEntryUpdate,
 } from "./historyItems.ts";
 import { makeVibeMcpAppCaptures, makeVibeMcpAppRequests } from "./mcpApps.ts";
 import { makeVibeContextMeter } from "./contextMeter.ts";
@@ -188,9 +189,6 @@ const answerWithin =
   (duration: Duration.Input) =>
   <A, E, R>(request: Effect.Effect<A, E, R>) =>
     request.pipe(Effect.timeoutOption(duration), Effect.orElseSucceed(Option.none<A>));
-
-const isTurnTerminalNotification = (method: string) =>
-  method === "turn/completed" || method === "turn/interrupted" || method === "turn/failed";
 
 interface AdoptionEvent {
   readonly replay: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -416,11 +414,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       entry: Record<string, unknown>,
       nativeItemId: string,
       threadId: ThreadId,
-      update?: {
-        readonly previous: Record<string, unknown> | undefined;
-        readonly patch?: ReadonlyArray<unknown>;
-        readonly replaceOutput?: boolean;
-      },
+      update?: HistoryEntryUpdate,
     ) {
       if (!state.thread) return;
       if (entry["type"] === "callback") {
@@ -546,8 +540,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return;
       }
       const role = nonEmpty(entry["role"]);
-      // User input is echoed back as a history entry and the app already owns it; system
-      // entries are not conversation. Only assistant entries become messages.
+      // The app already owns the user's input, and system entries are not conversation.
       if (role !== "assistant") return;
       const text = entryText(entry);
       if (!text) return;
@@ -1258,8 +1251,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           yield* contextMeter.applyPatch(currentSessionId, patch, record["eventId"]);
         if (
           owner &&
-          !owner.stopping &&
-          !owner.waiting &&
+          isActiveGoal(owner) &&
           notificationSessionId === owner.sessionId &&
           Array.isArray(patch) &&
           patch.some((op) => {
@@ -1292,32 +1284,32 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return yield* onTurnTerminal(method, params, record, deferredTurn);
       if (method === "history/entryAdded") {
         const entry = asRecord(record["entry"]);
-        if (!entry || !state.thread) return;
-        const nativeItemId = nonEmpty(entry["id"]);
-        if (!nativeItemId) return;
-        const previous = history.entries.get(nativeItemId);
-        history.remember(nativeItemId, entry, historyEventId);
+        if (!entry || !historyEntryId || !state.thread) return;
+        const previous = history.entries.get(historyEntryId);
+        history.remember(historyEntryId, entry, historyEventId);
         wakes.read(entry);
         yield* providerRetries.recover(state.activeTurn, entry);
-        yield* projectHistoryEntry(entry, nativeItemId, input.threadId, { previous });
+        yield* projectHistoryEntry(entry, historyEntryId, input.threadId, { previous });
         return;
       }
       if (method === "history/entryUpdated") {
-        // Updates carry `entryId` + a JSON patch, not the full entry: apply the patch to the stored entry.
-        const entryId = nonEmpty(record["entryId"]);
-        if (!entryId || !state.thread) return;
-        const stored = history.entries.get(entryId);
+        // An update carries a JSON patch for the stored entry, not the entry.
+        if (!historyEntryId || !state.thread) return;
+        const stored = history.entries.get(historyEntryId);
         if (!stored) {
           const sessionId = notificationSessionId ?? currentSessionId;
-          if (sessionId) yield* reloadHistoryEntry(sessionId, entryId, childSession);
+          if (sessionId) yield* reloadHistoryEntry(sessionId, historyEntryId, childSession);
           return;
         }
         const patch = Array.isArray(record["patch"]) ? record["patch"] : [];
         const patched = applyVibeHistoryPatch(stored, patch);
-        history.remember(entryId, patched, historyEventId);
+        history.remember(historyEntryId, patched, historyEventId);
         wakes.read(patched);
         yield* providerRetries.recover(state.activeTurn, patched);
-        yield* projectHistoryEntry(patched, entryId, input.threadId, { previous: stored, patch });
+        yield* projectHistoryEntry(patched, historyEntryId, input.threadId, {
+          previous: stored,
+          patch,
+        });
         return;
       }
     }, notificationProjectionLock.withPermits(1));
@@ -1369,8 +1361,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return Effect.void;
       });
 
-    // Approvals and structured questions arrive as the `callback/call` server request:
-    // surface them as a live runtime request, ack the call, and answer later via `callback/result`.
+    // Approvals and questions arrive as `callback/call`, and are answered with `callback/result`.
     const projectCallback = Effect.fn("VibeAdapter.projectCallback")(function* (
       callback: NonNullable<ReturnType<typeof vibeCallback>>,
       delivered: Record<string, unknown>,
@@ -2458,7 +2449,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       }
       yield* contextMeter.selectModel(nativeSessionId, modelAlias);
       const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-      const prompt = instructions.prompt(message.text, turnInput, mcpSession, command !== null);
+      const prompt = instructions.prompt(message.text, turnInput, mcpSession, interactive);
       if (command) return yield* runGoalCommand(command, turnInput, nativeSessionId, prompt.text);
       yield* turnInput.onPromptOffer ?? Effect.void;
       state.starting = turnInput;
@@ -2541,7 +2532,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       startedAt: DateTime.Utc,
     ) {
       const outcome = yield* attached.client
-        .sessionCompact({ sessionId: previousSessionId, extraInstructions: "" })
+        .sessionCompact(previousSessionId)
         .pipe(Effect.timeout("20 minutes"), Effect.result);
       if (outcome._tag === "Failure") {
         const sessionId = sessionIdOf() ?? previousSessionId;

@@ -54,7 +54,6 @@ import { discoverVibeWorkspaceSlashCommands } from "./catalog.ts";
 import { vibeUsageReader, type VibeUsageEnv } from "./usage.ts";
 
 const decodeVibeSettings = Schema.decodeSync(VibeSettings);
-const DRIVER_KIND = VIBE_PROVIDER;
 
 export type VibeDriverEnv =
   | VibeAdapterEnv
@@ -67,7 +66,7 @@ export type VibeDriverEnv =
   | ProviderHost.ProviderHost;
 
 export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEnv> = {
-  driverKind: DRIVER_KIND,
+  driverKind: VIBE_PROVIDER,
   usage: vibeUsageReader,
   metadata: {
     displayName: "Vibe",
@@ -90,7 +89,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     const driverError = (detail: string) =>
       Effect.mapError(
         (cause: unknown) =>
-          new ProviderDriverError({ driver: DRIVER_KIND, instanceId, detail, cause }),
+          new ProviderDriverError({ driver: VIBE_PROVIDER, instanceId, detail, cause }),
       );
     const fileSystem = yield* FileSystem.FileSystem;
     const httpClient = yield* HttpClient.HttpClient;
@@ -101,12 +100,12 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
     const hostEnvironment = yield* HostProcess.Environment;
     const processEnv = yield* resolveVibeInstanceEnvironment(environment, hostEnvironment);
     const continuationIdentity = defaultProviderContinuationIdentity({
-      driverKind: DRIVER_KIND,
+      driverKind: VIBE_PROVIDER,
       instanceId,
     });
     const stampInstance = withInstanceIdentity({
       instanceId,
-      driverKind: DRIVER_KIND,
+      driverKind: VIBE_PROVIDER,
       displayName,
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
@@ -218,7 +217,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
 
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
-      driver: DRIVER_KIND,
+      driver: VIBE_PROVIDER,
       // Windows cannot replace the app server's files while a session runs it.
       requiresInstallationWhileRunning: true,
       getCapabilities: () => Effect.succeed(VibeProviderCapabilities),
@@ -263,7 +262,7 @@ export const VibeDriver: ProviderDriver<VibeSettings, VibeDriverEnv, VibeUsageEn
 
     return {
       instanceId,
-      driverKind: DRIVER_KIND,
+      driverKind: VIBE_PROVIDER,
       continuationIdentity,
       displayName,
       accentColor,

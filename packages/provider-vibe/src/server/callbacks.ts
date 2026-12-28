@@ -150,8 +150,8 @@ export function vibeCallback(params: unknown) {
     : undefined;
   return {
     callbackId,
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(turnId === undefined ? {} : { turnId }),
+    sessionId,
+    turnId,
     kind: kind === "user_input" ? ("user_input" as const) : approvalKind,
     questions,
     ...(kind === "approval" && prompt !== undefined ? { prompt } : {}),

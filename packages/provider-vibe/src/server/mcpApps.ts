@@ -196,10 +196,9 @@ export function makeVibeMcpAppRequests(
     }),
     readResource: Effect.fn("VibeAdapter.readMcpResource")(function* (read) {
       const { client, sessionId } = yield* requireSession(read.providerThread);
-      const { contents } = yield* client
+      return yield* client
         .mcpAppReadResource({ sessionId, server: read.server, uri: read.uri })
         .pipe(Effect.mapError(failed("Vibe MCP resource read failed")));
-      return { contents };
     }),
   };
 }

@@ -124,9 +124,7 @@ function vibeModelsFromConfig(
       slug,
       name: entry.displayName?.trim() || entry.name.trim() || slug,
       isCustom: false,
-      ...(config.defaultModelAlias !== undefined && config.defaultModelAlias === slug
-        ? { isDefault: true }
-        : {}),
+      ...(config.defaultModelAlias === slug ? { isDefault: true } : {}),
       capabilities: buildVibeCapabilities(entry),
     });
   }

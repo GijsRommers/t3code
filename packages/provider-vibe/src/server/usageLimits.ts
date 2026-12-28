@@ -39,11 +39,7 @@ function monthlyWindowDuration(resetAt: string | null | undefined) {
   };
 }
 
-/**
- * Maps the app server's `account/read` billing view to the native usage-limits
- * contract, including the optional weekly cap. Accounts without a budget report
- * unsupported plus a console link, like Codex's managed account.
- */
+/** An account without a budget reports no limits, only a link to Mistral's usage page. */
 export function accountViewToUsageLimits(
   account: AccountView,
   checkedAt: string,

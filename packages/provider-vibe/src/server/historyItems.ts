@@ -189,8 +189,8 @@ function effectOutput(state: Record<string, unknown> | undefined): string | unde
 }
 
 /**
- * Projects a non-message Vibe history entry (`reasoning` or `effect`) to a turn item.
- * Returns undefined for entries the timeline does not show (callbacks, notices, checkpoints).
+ * The turn item of a Vibe history entry that is no message: reasoning, an effect or a compaction.
+ * Undefined for entries the timeline does not show, such as callbacks and notices.
  */
 export function vibeHistoryTurnItem(
   base: HistoryItemBase,
@@ -384,6 +384,13 @@ export const isCommandOutputPatch = (patch: ReadonlyArray<unknown>) =>
     return path === "/state/outputText" || path === "/updatedAt";
   });
 
+/** How an entry changed: from which copy, by which patch, or by a full reread. */
+export interface HistoryEntryUpdate {
+  readonly previous: Record<string, unknown> | undefined;
+  readonly patch?: ReadonlyArray<unknown>;
+  readonly replaceOutput?: boolean;
+}
+
 /**
  * A command that still runs sends its output as deltas, apart from the item itself, so a long
  * log is not repeated with every line it grows by.
@@ -391,13 +398,7 @@ export const isCommandOutputPatch = (patch: ReadonlyArray<unknown>) =>
 export function runningCommandEvents(
   turnItem: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
   entry: Record<string, unknown>,
-  update:
-    | {
-        readonly previous: Record<string, unknown> | undefined;
-        readonly patch?: ReadonlyArray<unknown>;
-        readonly replaceOutput?: boolean;
-      }
-    | undefined,
+  update: HistoryEntryUpdate | undefined,
 ) {
   const events: VibeEvent[] = [];
   const { output, ...lifecycle } = turnItem;

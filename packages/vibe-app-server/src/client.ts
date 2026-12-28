@@ -367,11 +367,8 @@ const make = Effect.fn("@t3tools/vibe-app-server/VibeAppServerClient.make")(func
       typed("session/relocate", SessionForkResult, input),
     sessionSuggestPrompt: (input: { sessionId: string }) =>
       typed("session/suggestPrompt", SuggestPromptResult, input),
-    sessionCompact: (input: { sessionId: string; extraInstructions?: string | undefined }) =>
-      typed("session/compact", SessionCompactResult, {
-        sessionId: input.sessionId,
-        extraInstructions: input.extraInstructions ?? "",
-      }),
+    sessionCompact: (sessionId: string) =>
+      typed("session/compact", SessionCompactResult, { sessionId, extraInstructions: "" }),
     goalGet: (input: { sessionId: string }) => typed("goal/get", GoalGetResult, input),
     goalSet: (input: {
       sessionId: string;

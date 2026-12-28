@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
@@ -63,9 +62,6 @@ type JsonRpcMessage = JsonRpcRequest | JsonRpcNotification | JsonRpcSuccess | Js
 const isJsonRpcRequest = (message: JsonRpcMessage): message is JsonRpcRequest =>
   "method" in message && "id" in message;
 
-const isJsonRpcNotification = (message: JsonRpcMessage): message is JsonRpcNotification =>
-  "method" in message && !("id" in message);
-
 const isJsonRpcSuccess = (message: JsonRpcMessage): message is JsonRpcSuccess =>
   "result" in message;
 
@@ -80,18 +76,6 @@ interface VibeAppServerProtocolOptions {
     notification: JsonRpcNotification,
   ) => Effect.Effect<void, VibeError.VibeAppServerError>;
   readonly processExit: Effect.Effect<VibeError.VibeAppServerError>;
-}
-
-interface VibeAppServerProtocol {
-  readonly request: (
-    method: string,
-    params?: unknown,
-  ) => Effect.Effect<unknown, VibeError.VibeAppServerError>;
-  readonly notify: (
-    method: string,
-    params?: unknown,
-  ) => Effect.Effect<void, VibeError.VibeAppServerError>;
-  readonly awaitTermination: Effect.Effect<never, VibeError.VibeAppServerError>;
 }
 
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
@@ -119,9 +103,7 @@ function parseLine(line: string): Record<string, unknown> | undefined {
 }
 
 export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/protocol.make")(
-  function* (
-    options: VibeAppServerProtocolOptions,
-  ): Effect.fn.Return<VibeAppServerProtocol, never, Scope.Scope> {
+  function* (options: VibeAppServerProtocolOptions) {
     const scope = yield* Effect.scope;
     const pending = new Map<
       string | number,
@@ -230,10 +212,7 @@ export const makeVibeAppServerProtocol = Effect.fn("@t3tools/vibe-app-server/pro
           Effect.asVoid,
         );
       }
-      if (isJsonRpcNotification(message)) {
-        return Effect.ignore(options.onNotification(message));
-      }
-      return Effect.void;
+      return Effect.ignore(options.onNotification(message));
     };
 
     // Partial lines survive chunk boundaries: remainder lives outside the per-chunk callback.

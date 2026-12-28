@@ -248,8 +248,10 @@ interface AdapterState {
     string,
     { readonly turn: OrchestrationV2ProviderTurn; readonly run: RunIdentity | undefined }
   >;
-  startingRun: RunIdentity | undefined;
-  startingInput: ProviderAdapter.ProviderAdapterTurnInput | undefined;
+  /** The turn T3 asked for that Vibe has not reported as started yet. */
+  starting:
+    | { readonly run: RunIdentity; readonly input: ProviderAdapter.ProviderAdapterTurnInput }
+    | undefined;
   /** An end Vibe sent before it answered the `turn/start` that names its turn. */
   unstartedTerminal:
     | { readonly nativeTurnId: string; readonly method: string; readonly params: unknown }
@@ -390,7 +392,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       threadId: input.threadId,
       request: continuationRequests.offer,
       providerThreadId: () => state.thread?.id,
-      inTurn: () => Boolean(state.activeTurn || state.startingRun || chain),
+      inTurn: () => Boolean(state.activeTurn || state.starting || chain),
     });
 
     const backgroundProcesses = makeVibeBackgroundProcesses();
@@ -645,8 +647,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       recoveredStop: undefined,
       turnOrdinals: new Map(),
       observedTurns: new Map(),
-      startingRun: undefined,
-      startingInput: undefined,
+      starting: undefined,
       unstartedTerminal: undefined,
       adoptingThread: undefined,
       manualCompactions: new Map(),
@@ -740,7 +741,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
     });
 
     const isBusy = () =>
-      Boolean(state.activeTurn || state.startingRun || requests.pending.size || hasLiveChild());
+      Boolean(state.activeTurn || state.starting || requests.pending.size || hasLiveChild());
 
     const hasBackgroundWork = () =>
       chain !== undefined || hasLiveChild() || !backgroundProcesses.isEmpty();
@@ -977,13 +978,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (
         connection.interactive &&
         !persistedTurn &&
-        (!state.startingRun || chain?.turnId !== nativeTurnId)
+        (!state.starting || chain?.turnId !== nativeTurnId)
       )
         return;
-      const run = state.startingRun;
-      const startingInput = state.startingInput;
-      state.startingRun = undefined;
-      state.startingInput = undefined;
+      const starting = state.starting;
+      state.starting = undefined;
+      const run = starting?.run;
       let ordinal =
         run?.providerTurnOrdinal ?? persistedTurn?.ordinal ?? state.turnOrdinals.get(nativeTurnId);
       if (ordinal === undefined) {
@@ -1017,7 +1017,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         nativeTurnId,
         run,
         runOrdinal: run?.ordinal ?? state.thread.lastRunOrdinal ?? 1,
-        ...(startingInput === undefined ? {} : { input: startingInput }),
+        ...(starting === undefined ? {} : { input: starting.input }),
       };
       state.observedTurns.set(nativeTurnId, { turn: providerTurn, run });
       yield* updateThread("active", nativeTurnId);
@@ -1071,7 +1071,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             : undefined);
       if (!tracked) {
         if (
-          state.startingRun &&
+          state.starting &&
           notificationSessionId === sessionIdOf() &&
           !state.observedTurns.has(nativeTurnId)
         )
@@ -1226,7 +1226,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 connection === attached &&
                 attached.attachedSessionId === nativeSessionId &&
                 state.activeTurn === undefined &&
-                state.startingRun === undefined &&
+                state.starting === undefined &&
                 [...state.observedTurns.keys()].at(-1) === nativeTurnId,
             ),
           );
@@ -1597,10 +1597,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         owner.run = { ...owner.run, providerTurnOrdinal: owner.run.providerTurnOrdinal + 1 };
       delete owner.waiting;
       owner.turnId = turnId;
-      state.startingRun = owner.run;
-      state.startingInput = owner.input;
+      state.starting = { run: owner.run, input: owner.input };
       yield* onNotification("turn/started", { sessionId: owner.sessionId, turn });
-      if (chain !== owner || owner.stopping || state.startingRun) return deny;
+      if (chain !== owner || owner.stopping || state.starting) return deny;
       yield* Deferred.succeed(owner.admitted, undefined);
       return {
         decision: "allow",
@@ -1670,7 +1669,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             ? Effect.void
             : Deferred.fail(
                 termination,
-                state.startingRun ? unconfirmedStart(cause) : protocolError(cause),
+                state.starting ? unconfirmedStart(cause) : protocolError(cause),
               ),
         ),
         Effect.forkIn(scope),
@@ -2210,7 +2209,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 (sessionId === undefined ||
                   (state.activeTurn !== undefined &&
                     !state.deferredTerminals.has(state.activeTurn.nativeTurnId)) ||
-                  state.startingRun !== undefined);
+                  state.starting !== undefined);
               // A failed callback replay has already failed `termination`; the connection is unusable.
               if (Deferred.isDoneUnsafe(termination)) {
                 yield* retireConnection(connection);
@@ -2469,20 +2468,19 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         });
       }
       const adopted = state.activeTurn;
-      if (continuation && adopted && !adopted.run && !state.startingRun) {
+      if (continuation && adopted && !adopted.run && !state.starting) {
         // Vibe resumes an interrupted turn when its session reopens; the continuation takes it over.
         state.activeTurn = undefined;
         state.observedTurns.delete(adopted.nativeTurnId);
-        state.startingRun = runIdentity(turnInput);
-        state.startingInput = turnInput;
+        state.starting = { run: runIdentity(turnInput), input: turnInput };
         return yield* onNotification(
           "turn/started",
           { sessionId: connection.attachedSessionId, turn: { id: adopted.nativeTurnId } },
           adopted.providerTurn,
         );
       }
-      if (adopted && !adopted.run && !state.startingRun) yield* stopRunlessTurn(adopted);
-      if (state.activeTurn || state.startingRun) {
+      if (adopted && !adopted.run && !state.starting) yield* stopRunlessTurn(adopted);
+      if (state.activeTurn || state.starting) {
         return yield* adapterError(
           "Wait for the active Vibe turn to finish before starting another.",
         );
@@ -2521,12 +2519,17 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       yield* contextMeter.selectModel(nativeSessionId, modelAlias);
       const mcpSession = yield* mcpSessions.read(turnInput.threadId);
       const prompt = instructions.prompt(message.text, turnInput, mcpSession, command !== null);
-      const startingRun = runIdentity(turnInput);
+      const starting = { run: runIdentity(turnInput), input: turnInput };
       if (command)
-        return yield* runGoalCommand(command, turnInput, nativeSessionId, prompt.text, startingRun);
+        return yield* runGoalCommand(
+          command,
+          turnInput,
+          nativeSessionId,
+          prompt.text,
+          starting.run,
+        );
       yield* turnInput.onPromptOffer ?? Effect.void;
-      state.startingRun = startingRun;
-      state.startingInput = turnInput;
+      state.starting = starting;
       state.unstartedTerminal = undefined;
       const startingConnection = connection;
       const retireUnconfirmedStart = (error: ProviderAdapter.ProviderAdapterProtocolError) =>
@@ -2557,7 +2560,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             Effect.fnUntraced(function* (cause) {
               // An answered error means Vibe did not admit the turn, so the prompt is unsent.
               if (!unconfirmedRequest(cause)) return yield* refused(protocolError(cause));
-              if (state.startingRun !== startingRun) return undefined;
+              if (state.starting !== starting) return undefined;
               const failure = unconfirmedStart(cause);
               yield* retireUnconfirmedStart(failure);
               return yield* failure;
@@ -2565,17 +2568,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           ),
           Effect.onInterrupt(() =>
             Effect.suspend(() =>
-              state.startingRun === startingRun
+              state.starting === starting
                 ? retireUnconfirmedStart(unconfirmedStart())
                 : Effect.void,
             ),
           ),
           Effect.onError(() =>
             Effect.sync(() => {
-              if (state.startingRun === startingRun) {
-                state.startingRun = undefined;
-                state.startingInput = undefined;
-              }
+              if (state.starting === starting) state.starting = undefined;
             }),
           ),
         );
@@ -2667,7 +2667,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           modelSelection: turnInput.modelSelection,
         });
       }
-      if (state.activeTurn || state.startingRun) {
+      if (state.activeTurn || state.starting) {
         return yield* adapterError("Wait for the active Vibe turn to finish before compacting it.");
       }
       const nativeSessionId = connection.attachedSessionId;
@@ -2701,8 +2701,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             completedAt: null,
             model: run.model,
           };
-          state.startingRun = run;
-          state.startingInput = turnInput;
+          state.starting = { run, input: turnInput };
           state.manualCompactions.set(nativeTurnId, { itemNativeId });
           yield* onNotification(
             "turn/started",
@@ -2930,7 +2929,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       let recovered: typeof state.activeTurn;
       if (!activeTurn) {
         if (
-          state.startingRun ||
+          state.starting ||
           connection.attachedSessionId !== nativeSessionId ||
           interruptInput.providerThread.nativeThreadRef?.nativeId !== nativeSessionId ||
           recorded?.id !== interruptInput.providerTurnId ||
@@ -3312,7 +3311,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       "VibeAdapter.forkThread",
     )(
       function* (forkInput) {
-        if (chain || state.activeTurn || state.startingRun)
+        if (chain || state.activeTurn || state.starting)
           return yield* adapterError("Cannot fork into a Vibe session with a running turn.");
         const source = forkInput.sourceProviderThread;
         const sourceSessionId = source.nativeThreadRef?.nativeId;

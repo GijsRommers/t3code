@@ -84,6 +84,8 @@ jobs:
           security import "$RUNNER_TEMP/vibe3.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm "$RUNNER_TEMP/vibe3.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          # codesign on macOS 26 finds the certificate only through the search list.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           echo "VIBE3_MAC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
       - name: Build

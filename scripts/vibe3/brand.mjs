@@ -22,9 +22,9 @@ const write = (file, text) => NodeFS.writeFileSync(at(file), text);
 if (git("status", "--porcelain", "--untracked-files=no") !== "")
   throw new Error("Commit or stash your changes first: undoing the rebrand resets this checkout.");
 
-// Stored data, other machines and agents recognize these by T3 Code's name.
+// Stored data, other machines and agents recognize these by T3 Code's name. The phone app is T3's.
 const KEEP_LINE =
-  /(?<!\p{L} )T3 Code · |T3 Code link"|\(background compaction\)|CODEX_CLIENT_NAME|GIT_(AUTHOR|COMMITTER)_NAME/u;
+  /(?<!\p{L} )T3 Code · |T3 Code link"|\(background compaction\)|CODEX_CLIENT_NAME|GIT_(AUTHOR|COMMITTER)_NAME|T3 Code (on your phone|app for iPhone)/u;
 const rename = (text) =>
   text
     .split("\n")

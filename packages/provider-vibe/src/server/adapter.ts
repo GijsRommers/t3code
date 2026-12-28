@@ -512,14 +512,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (entry["type"] !== "message") {
         const projected = vibeHistoryTurnItem(itemBase, entry);
         const turnItem =
-          projected?.type === "compaction"
-            ? {
-                ...projected,
-                driver: VIBE_PROVIDER,
-                ...(manualCompaction?.summary !== undefined
-                  ? { summary: manualCompaction.summary }
-                  : {}),
-              }
+          projected?.type === "compaction" && manualCompaction?.summary !== undefined
+            ? { ...projected, summary: manualCompaction.summary }
             : projected;
         const detail = asRecord(entry["detail"]);
         if (observed && turnItem?.type === "dynamic_tool" && isVibeSpawn(turnItem, detail)) {
@@ -1455,9 +1449,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         return yield* unsupportedRequest(method);
       }
       const callback = vibeCallback(params);
-      if (!callback) return refuseVibeCallback(params);
       const delivered = asRecord(asRecord(params)?.["callback"]);
-      if (!delivered) return refuseVibeCallback(params);
+      if (!callback || !delivered) return refuseVibeCallback(params);
       if (
         connection.interactive &&
         (state.adoptingThread ||
@@ -1494,26 +1487,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             );
         });
         state.adoptingThread.push({
-          replay: projection.pipe(
-            Effect.flatMap((accepted) =>
-              accepted
-                ? Effect.void
-                : cancel.pipe(
-                    Effect.flatMap((settled) =>
-                      settled
-                        ? Effect.void
-                        : Effect.suspend(() => {
-                            const unsettled = adapterError(
-                              "Could not settle an untracked Vibe callback.",
-                            );
-                            return Deferred.fail(termination, unsettled).pipe(
-                              Effect.andThen(Effect.fail(unsettled)),
-                            );
-                          }),
-                    ),
-                  ),
-            ),
-          ),
+          replay: Effect.gen(function* () {
+            if ((yield* projection) || (yield* cancel)) return;
+            const unsettled = adapterError("Could not settle an untracked Vibe callback.");
+            yield* Deferred.fail(termination, unsettled);
+            return yield* unsettled;
+          }),
           cancel,
         });
       } else if (!(yield* projection)) return refuseVibeCallback(params);
@@ -2574,22 +2553,15 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
                 }),
               ),
           }),
-          Effect.catch((cause) =>
-            Effect.suspend(
-              (): Effect.Effect<
-                undefined,
-                | ProviderAdapter.ProviderAdapterProtocolError
-                | ProviderAdapter.ProviderAdapterTurnStartError
-              > => {
-                // An answered error means Vibe did not admit the turn, so the prompt is unsent.
-                if (!unconfirmedRequest(cause)) {
-                  return Effect.fail(refused(protocolError(cause)));
-                }
-                if (state.startingRun !== startingRun) return Effect.undefined;
-                const failure = unconfirmedStart(cause);
-                return retireUnconfirmedStart(failure).pipe(Effect.andThen(Effect.fail(failure)));
-              },
-            ),
+          Effect.catch(
+            Effect.fnUntraced(function* (cause) {
+              // An answered error means Vibe did not admit the turn, so the prompt is unsent.
+              if (!unconfirmedRequest(cause)) return yield* refused(protocolError(cause));
+              if (state.startingRun !== startingRun) return undefined;
+              const failure = unconfirmedStart(cause);
+              yield* retireUnconfirmedStart(failure);
+              return yield* failure;
+            }),
           ),
           Effect.onInterrupt(() =>
             Effect.suspend(() =>

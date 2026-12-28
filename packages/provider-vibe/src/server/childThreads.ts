@@ -147,10 +147,7 @@ export function makeVibeChildThreads(options: {
       yield* emit({ type: "turn_item.updated", turnItem: running });
       return;
     }
-    yield* emit({
-      type: "turn_item.updated",
-      turnItem: projected.type === "compaction" ? { ...projected, driver } : projected,
-    });
+    yield* emit({ type: "turn_item.updated", turnItem: projected });
   });
 
   const adopt = Effect.fnUntraced(function* (

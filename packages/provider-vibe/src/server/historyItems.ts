@@ -12,6 +12,7 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
+import { VIBE_PROVIDER } from "./appServerSupport.ts";
 import type { VibeEvent } from "./events.ts";
 import { vibeMcpApp } from "./mcpApps.ts";
 import { asRecord, nonBlank, nonEmpty } from "./record.ts";
@@ -163,7 +164,7 @@ export function vibeHistoryTurnItem(
       status: streaming ? "running" : asRecord(details?.["error"]) ? "failed" : "completed",
       title: text(entry["message"]) ?? (streaming ? "Compacting context" : "Context compacted"),
       type: "compaction",
-      driver: null,
+      driver: VIBE_PROVIDER,
       ...(summary ? { summary } : {}),
       ...(typeof beforeTokenCount === "number" &&
       Number.isInteger(beforeTokenCount) &&

@@ -30,11 +30,7 @@ export const makeFakeVibeAppServer = Effect.fn("makeFakeVibeAppServer")(function
     readonly method: string;
     readonly params: Record<string, unknown>;
   }>();
-  const seenRequests: Array<{
-    method: string;
-    params: Record<string, unknown>;
-    process: number;
-  }> = [];
+  const seenRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
   const encoder = new TextEncoder();
   const frame = (message: object) =>
     encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -71,7 +67,7 @@ export const makeFakeVibeAppServer = Effect.fn("makeFakeVibeAppServer")(function
               }
               const method = String(message["method"]);
               const params = (message["params"] ?? {}) as Record<string, unknown>;
-              seenRequests.push({ method, params, process });
+              seenRequests.push({ method, params });
               if (method === "session/start" || method === "session/resume") {
                 agentConfig = (params["agentConfig"] ?? {}) as typeof agentConfig;
               }

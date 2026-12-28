@@ -11,9 +11,7 @@ Vibe shortens a long conversation on its own before the model's context runs out
 
 ## Working in a thread
 
-In **Plan** mode, Vibe can only read files, search and ask you questions. It has no shell, edit or MCP tools until you switch back to implement the plan. Goals can't start in Plan mode.
-
-If `bypass_tool_permissions` is on in your Vibe settings, Vibe never asks for approval. T3 Code then only runs Vibe with **Full access**, because the other modes and Plan mode would not hold.
+If `bypass_tool_permissions` is on in your Vibe settings, Vibe never asks for approval. T3 Code then only runs Vibe with **Full access**, because the other modes would not hold.
 
 You can change the permission mode while Vibe works, and it applies to the current turn and its subagents. A question that is already open still needs your answer. If Vibe can't confirm a stricter mode, T3 Code ends the session so work never continues with more access than you chose.
 
@@ -23,13 +21,13 @@ Type `/` to find workspace skills. Use `/compact` to shorten context or `/goal` 
 
 When T3 tools are available, Vibe is instructed to use [T3 delegation](./subagents.md) for subagents. If Vibe starts its own subagents instead, open one to follow its work or stop it without stopping the rest. When one finishes after Vibe's turn has ended, the thread continues with its result. Forks copy the native Vibe conversation up to the message you fork from. Versions that can't do this use a [portable handoff](./portable-handoffs.md).
 
-Vibe can start a command in the background, such as a test run, and wait for it. The thread shows **Working** until the command ends, then Vibe continues with the result. Commands that Vibe leaves running without waiting, such as a dev server, don't continue the thread when they end. **Stop** ends both kinds. Vibe has to restart to change Plan mode or to start or leave a goal, so finish or stop these commands first. Vibe's own subagents can't wait this way.
+Vibe can start a command in the background, such as a test run, and wait for it. The thread shows **Working** until the command ends, then Vibe continues with the result. Commands that Vibe leaves running without waiting, such as a dev server, don't continue the thread when they end. **Stop** ends both kinds. Vibe has to restart to start or leave a goal, so finish or stop these commands first. Vibe's own subagents can't wait this way.
 
 ## MCP servers
 
 Vibe gets the [MCP servers you add in T3 Code](./tools.md) as well as the ones in its own config. If both have a server with the same name, Vibe uses the one from T3 Code. Skills and servers you switch off in T3 Code are off in its Vibe threads too, and your Vibe config stays as it is. If your Vibe config sets `enabled_skills`, Vibe uses only that list and ignores skills switched off in T3 Code.
 
-A change in **Settings → Tools** applies to a Vibe thread from your next message. While a Vibe subagent or a background command is still running, a goal is active or a question is open, the thread keeps its current tools, and the change applies to the first message after that. In Plan mode, Vibe gets none of T3 Code's servers.
+A change in **Settings → Tools** applies to a Vibe thread from your next message. While a Vibe subagent or a background command is still running, a goal is active or a question is open, the thread keeps its current tools, and the change applies to the first message after that.
 
 When a server that uses OAuth needs you to sign in, open **Settings → Tools**, select **Sign in** next to it, and approve in your browser. T3 Code keeps the sign-in for servers you added in T3 Code, and Vibe keeps it for the ones in its own config. If the browser can't open the last page, which is normal on a remote environment, paste that page's address into **Finish sign-in**.
 

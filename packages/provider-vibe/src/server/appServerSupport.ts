@@ -272,7 +272,6 @@ export const isUntrustedVibeFolder = Effect.fn("VibeAppServer.isUntrustedFolder"
 });
 
 export const VIBE_REVIEW_TOOLS = ["read_file", "grep"];
-export const VIBE_PLAN_TOOLS = [...VIBE_REVIEW_TOOLS, "ask_user_question"];
 
 export const confirmVibeReadOnly = Effect.fn("VibeAppServer.confirmReadOnly")(function* (
   client: VibeAppServer.VibeAppServerClient,

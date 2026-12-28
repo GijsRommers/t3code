@@ -450,11 +450,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const nativeTurnId = nonEmpty(entry["turnId"]);
       const observed =
         nativeTurnId === undefined ? undefined : state.observedTurns.get(nativeTurnId);
-      const attribution = {
-        runId: observed?.runId ?? null,
-        nodeId: observed?.turn.nodeId ?? null,
-        providerTurnId: observed?.turn.id ?? null,
-      };
       if (entry["type"] === "agent_result") {
         yield* subagents.update(entry);
         return;
@@ -479,7 +474,9 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       const itemBase = {
         id: idAllocator.derive.turnItemFromProviderItem(itemIdentity),
         threadId,
-        ...attribution,
+        runId: observed?.runId ?? null,
+        nodeId: observed?.turn.nodeId ?? null,
+        providerTurnId: observed?.turn.id ?? null,
         providerThreadId: state.thread.id,
         nativeItemRef: manualCompaction ? null : nativeRef(nativeItemId),
         parentItemId: null,
@@ -501,11 +498,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             entry,
             detail,
             turnItem,
-            threadId,
-            runId: attribution.runId,
             turn: observed.turn,
-            providerThreadId: state.thread.id,
-            timestamp,
             input: state.activeTurn?.run,
           });
           return;

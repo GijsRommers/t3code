@@ -122,8 +122,7 @@ export function makeVibeChildThreads(options: {
       });
       return;
     }
-    const settled =
-      entry["type"] === "effect" ? vibeEffectSettled(entry) : !isOpenHistoryEntry(entry);
+    const settled = !isOpenHistoryEntry(entry);
     const projected = vibeHistoryTurnItem(
       {
         id: turnItemId,

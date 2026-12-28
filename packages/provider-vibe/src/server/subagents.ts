@@ -1,8 +1,6 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Notification,
-  type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -302,14 +300,11 @@ export function makeVibeSubagents(options: {
       readonly entry: Record<string, unknown>;
       readonly detail: Record<string, unknown>;
       readonly turnItem: DynamicToolItem;
-      readonly threadId: ThreadId;
-      readonly runId: RunId | null;
       readonly turn: OrchestrationV2ProviderTurn;
-      readonly providerThreadId: OrchestrationV2ProviderThread["id"];
-      readonly timestamp: DateTime.Utc;
       readonly input: ProviderAdapter.ProviderAdapterTurnInput | undefined;
     }) {
-      const { entryId, entry, detail, turnItem, timestamp } = spawned;
+      const { entryId, entry, detail, turnItem } = spawned;
+      const { threadId, runId, providerThreadId, updatedAt: timestamp } = turnItem;
       const previous = spawns.get(entryId);
       const childId = nonEmpty(detail["childSessionId"]) ?? previous?.childId;
       const name =
@@ -317,14 +312,14 @@ export function makeVibeSubagents(options: {
       const args = asRecord(detail["input"]);
       const task: OrchestrationV2Subagent = {
         id: derive.nodeFromProviderItem({ driver: VIBE_PROVIDER, nativeItemId: turnItem.id }),
-        threadId: spawned.threadId,
-        runId: spawned.runId,
+        threadId,
+        runId,
         parentNodeId: spawned.turn.nodeId,
         origin: "provider_native",
         createdBy: "agent",
         driver: VIBE_PROVIDER,
         providerInstanceId: options.instanceId,
-        providerThreadId: spawned.providerThreadId,
+        providerThreadId,
         childThreadId: previous?.task.childThreadId ?? null,
         nativeTaskRef: nativeRef(childId ?? entryId),
         prompt: nonEmpty(args?.["task"]) ?? "",

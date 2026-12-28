@@ -141,9 +141,8 @@ interface VibeAdapterOptions {
   readonly onSessionAuthenticationRequired?: Effect.Effect<void>;
 }
 
-// A stored thread can still be in Plan mode, which must never run with the tools of a normal turn.
-const PLAN_MODE_UNSUPPORTED =
-  "Vibe has no Plan mode in T3 Code. Switch this thread to another mode, then send the message again.";
+// Agents and tools can still ask for Plan mode, which must never run with the tools of a normal turn.
+const PLAN_MODE_UNSUPPORTED = "Vibe has no Plan mode in T3 Code. Use the default mode.";
 
 const decodeRuntimeSkills = Schema.decodeUnknownOption(Schema.Array(VibeAppServer.SkillSummary));
 const decodeNativeSessionState = Schema.decodeUnknownOption(VibeAppServer.PublicSessionState);

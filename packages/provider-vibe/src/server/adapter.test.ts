@@ -2064,6 +2064,66 @@ describeVibe("Vibe adapter against an in-memory app-server", (it) => {
       }),
   );
 
+  it.effect("replaces a turn Vibe resumed on its own when the user sends a new prompt", () =>
+    Effect.gen(function* () {
+      const vibe = yield* openFakeVibe((method) =>
+        method === "session/resume"
+          ? sessionReply({
+              turns: [{ id: "resumed-turn", sessionId: "native-session", status: "in_progress" }],
+            })
+          : undefined,
+      );
+      yield* vibe.runtime.resumeThread({ providerThread: vibe.providerThread });
+      yield* vibe.takeEvent("provider_turn.updated");
+      // The turn waits on a question the user passes over by sending a message instead.
+      yield* vibe.send(
+        callbackCall(100, {
+          callback: {
+            callbackId: "old-question",
+            detail: {
+              kind: "user_input",
+              request: {
+                questions: [
+                  { question: "Ready?", options: [{ label: "Yes" }, { label: "Later" }] },
+                ],
+              },
+            },
+          },
+        }),
+      );
+      yield* vibe.takeEvent("runtime_request.updated");
+      yield* TestClock.adjust("25 millis").pipe(Effect.forever, Effect.forkScoped);
+      const start = yield* vibe.runtime.startTurn(vibe.turnInput(2)).pipe(Effect.forkScoped);
+      expect(yield* vibe.takeRequest("turn/interrupt")).toMatchObject({
+        expectedTurnId: "resumed-turn",
+      });
+      yield* vibe.notify("turn/interrupted", {
+        turn: { id: "resumed-turn", status: "interrupted" },
+      });
+      yield* vibe.takeRequest("turn/start");
+      yield* Fiber.join(start);
+      yield* vibe.notify("turn/started", { turn: { id: "new-turn" } });
+      // A terminal here would carry the new run's ordinal and end it.
+      const seen: string[] = [];
+      while (true) {
+        const event = yield* vibe.takeNextEvent;
+        seen.push(
+          event.type === "runtime_request.updated"
+            ? `question ${event.runtimeRequest.status}`
+            : event.type,
+        );
+        if (
+          event.type === "provider_turn.updated" &&
+          event.providerTurn.nativeTurnRef?.nativeId !== "resumed-turn"
+        ) {
+          break;
+        }
+      }
+      expect(seen).not.toContain("turn.terminal");
+      expect(seen).toContain("question cancelled");
+    }),
+  );
+
   it.effect("follows automatic compaction without settling the active turn or its callbacks", () =>
     Effect.gen(function* () {
       const vibe = yield* openFakeVibe();

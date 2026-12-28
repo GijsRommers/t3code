@@ -1074,6 +1074,29 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       });
     });
 
+    const replacedTurnIds = new Set<string>();
+
+    /**
+     * Stops a turn no run owns, such as one Vibe resumed when its session reopened. It can wait
+     * forever on a question the app no longer shows, so a new prompt replaces it.
+     */
+    const stopRunlessTurn = Effect.fnUntraced(function* (
+      turn: NonNullable<AdapterState["activeTurn"]>,
+    ): Effect.fn.Return<void> {
+      const sessionId = connection.attachedSessionId;
+      if (sessionId === undefined) return;
+      replacedTurnIds.add(turn.nativeTurnId);
+      yield* connection.client
+        .turnInterrupt({ sessionId, expectedTurnId: turn.nativeTurnId })
+        .pipe(Effect.timeout("10 seconds"), Effect.ignore({ log: true }));
+      // The turn is over once its terminal notification has settled it.
+      yield* Effect.sleep("25 millis").pipe(
+        Effect.repeat({ while: () => state.activeTurn === turn }),
+        Effect.timeoutOption("10 seconds"),
+      );
+      replacedTurnIds.delete(turn.nativeTurnId);
+    });
+
     const onTurnTerminal = Effect.fnUntraced(function* (
       method: string,
       params: unknown,
@@ -1193,10 +1216,11 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         driver: VIBE_PROVIDER,
         providerTurn: completedTurn,
       });
+      const replaced = replacedTurnIds.delete(nativeTurnId);
       for (const [requestId, { runtimeRequest }] of requests.pending) {
         if (runtimeRequest.providerTurnId !== providerTurnId) continue;
-        // The ingestor cancels questions and their timeline cards together.
-        if (runtimeRequest.kind === "user_input") requests.forget(requestId);
+        // The ingestor cancels questions and their timeline cards together, on a terminal event.
+        if (runtimeRequest.kind === "user_input" && !replaced) requests.forget(requestId);
         else yield* requests.cancel(requestId, completedAt);
       }
       if (state.activeTurn === tracked) state.activeTurn = undefined;
@@ -1214,6 +1238,8 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         );
       }
       if (!state.activeTurn) yield* updateThread("idle", undefined);
+      // This turn can carry the ordinal of the run replacing it, which a terminal would end.
+      if (replaced) return;
       yield* emit({
         type: "turn.terminal",
         driver: VIBE_PROVIDER,
@@ -2611,6 +2637,7 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
           adopted.providerTurn,
         );
       }
+      if (adopted && !adopted.run && !state.startingRun) yield* stopRunlessTurn(adopted);
       if (state.activeTurn || state.startingRun) {
         return yield* adapterError(
           "Wait for the active Vibe turn to finish before starting another.",

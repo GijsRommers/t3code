@@ -101,6 +101,8 @@ replace(
     '...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),',
     '...(process.env.VIBE3_MAC_KEYCHAIN ? { identity: "-", sign: path.join(repoRoot, "scripts/vibe3/sign-mac.mjs") } : {}),',
   ],
+  // T3 builds its Windows app on Linux, which leaves out the server's prepared bytecode files.
+  ["input.fileLimit ?? WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT", "input.fileLimit ?? 500"],
   // The .deb would replace T3 Code's own t3code package.
   ['target === "AppImage" ? [target, "deb"] : [target]', "[target]"],
 );

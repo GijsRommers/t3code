@@ -162,6 +162,11 @@ export const retainedVibeTurnIds = (
   return [...ids];
 };
 
+export const isVibeCompaction = (entry: Record<string, unknown>) =>
+  entry["type"] === "checkpoint" &&
+  entry["kind"] === "compaction" &&
+  entry["generationStatus"] === "completed";
+
 export const manualCompactionEntry = (
   sessionId: string,
   nativeTurnId: string,
@@ -254,6 +259,9 @@ export const forkVibeSession = Effect.fn("VibeAdapter.forkNativeSession")(functi
       );
       if (entryId === undefined)
         return yield* adapterError("Vibe history no longer contains the turn to fork from.");
+      const turnEnd = history.findLastIndex((entry) => entry["turnId"] === nativeTurnId);
+      if (history.slice(turnEnd + 1).some(isVibeCompaction))
+        return yield* adapterError("Vibe compacted the conversation after this turn");
     }
   }
   const forked = yield* client

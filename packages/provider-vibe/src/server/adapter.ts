@@ -100,6 +100,7 @@ import {
   makeVibeHistoryStore,
   manualCompactionEntry,
   readVibeHistory,
+  isVibeCompaction,
   retainedVibeTurnIds,
   VIBE_RESUME_DISPLAY_CONTENT,
   vibeHistoryEntries,
@@ -2813,19 +2814,17 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         if (interruptInput.requestRuntimeRestart) return;
         return yield* adapterError("The Vibe turn to stop is no longer active.");
       }
-      if (activeTurn && state.manualCompactions.has(activeTurn.nativeTurnId)) {
-        const completedAt = yield* DateTime.now;
-        yield* onNotification("turn/interrupted", {
-          sessionId: nativeSessionId,
-          turn: {
-            id: activeTurn.nativeTurnId,
-            sessionId: nativeSessionId,
-            status: "interrupted",
-            completedAt: DateTime.toEpochMillis(completedAt),
-          },
+      const timeoutMs = 10_000;
+      const unconfirmedStop = () =>
+        new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+          driver: VIBE_PROVIDER,
+          providerThreadId: interruptInput.providerThread.id,
+          providerTurnId: interruptInput.providerTurnId,
+          timeoutMs,
         });
-        return;
-      }
+      // Vibe cannot cancel a compaction and refuses messages until it ends, so the turn stays open.
+      if (activeTurn && state.manualCompactions.has(activeTurn.nativeTurnId))
+        return yield* unconfirmedStop();
       const recorded = interruptInput.providerTurn;
       const recordedNativeTurnId = recorded?.nativeTurnRef?.nativeId;
       let recovered: typeof state.activeTurn;
@@ -2854,14 +2853,6 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       if (owner && activeTurn && owner.turnId === activeTurn.nativeTurnId) owner.stopping = true;
       const target = activeTurn ?? recovered;
       if (!target) return;
-      const timeoutMs = 10_000;
-      const unconfirmedStop = () =>
-        new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-          driver: VIBE_PROVIDER,
-          providerThreadId: interruptInput.providerThread.id,
-          providerTurnId: interruptInput.providerTurnId,
-          timeoutMs,
-        });
       const attached = connection;
       yield* attached.client
         .turnInterrupt({
@@ -3092,6 +3083,14 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
             : undefined,
         );
         if (!anchor) return yield* rollbackError();
+        if (anchor.index > 0 && historyEntries.slice(anchor.index).some(isVibeCompaction)) {
+          // Vibe would forget the replies it compacted. T3 replaces a session in `error` with a
+          // fresh one that gets the kept history.
+          const abandoned = { ...rollbackInput.providerThread, status: "error" as const };
+          if (state.thread && nativeSessionId === sessionIdOf()) state.thread = abandoned;
+          yield* emit({ type: "provider_thread.updated", providerThread: abandoned });
+          return { providerThread: abandoned, messages: [], runtimeRequests: [] };
+        }
         const rewind = !anchor.cut
           ? undefined
           : yield* connection.client
@@ -3321,16 +3320,18 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
       ),
       ensureThread,
       resumeThread: (resumeInput) =>
-        ensureThread({
-          threadId: resumeInput.threadId ?? input.threadId,
-          modelSelection: resumeInput.modelSelection ?? input.modelSelection,
-          runtimePolicy: resumeInput.runtimePolicy ?? input.runtimePolicy,
-          providerSessionId,
-          existingProviderThread: resumeInput.providerThread,
-          ...(resumeInput.providerThreadTurns === undefined
-            ? {}
-            : { providerThreadTurns: resumeInput.providerThreadTurns }),
-        }),
+        resumeInput.providerThread.status === "error"
+          ? Effect.fail(adapterError("This Vibe session was abandoned."))
+          : ensureThread({
+              threadId: resumeInput.threadId ?? input.threadId,
+              modelSelection: resumeInput.modelSelection ?? input.modelSelection,
+              runtimePolicy: resumeInput.runtimePolicy ?? input.runtimePolicy,
+              providerSessionId,
+              existingProviderThread: resumeInput.providerThread,
+              ...(resumeInput.providerThreadTurns === undefined
+                ? {}
+                : { providerThreadTurns: resumeInput.providerThreadTurns }),
+            }),
       startTurn,
       compactThread,
       resumeTurn: (resumeInput) => startTurn(ProviderAdapter.resumeTurnInput(resumeInput)),

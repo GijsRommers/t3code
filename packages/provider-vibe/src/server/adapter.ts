@@ -114,6 +114,7 @@ import { makeVibeTurnInstructions } from "./turnInstructions.ts";
 import {
   FAILURE_ITEM_ORDINAL,
   makeVibeProviderRetries,
+  vibeCompactionError,
   vibeTurnFailure,
   type ProviderRetry,
 } from "./turnFailure.ts";
@@ -2508,7 +2509,12 @@ export const makeVibeAdapter = Effect.fn("makeVibeAdapter")(function* (
         const sessionId = sessionIdOf() ?? previousSessionId;
         yield* onNotification("turn/failed", {
           sessionId,
-          turn: { id: nativeTurnId, sessionId, status: "failed", error: outcome.failure },
+          turn: {
+            id: nativeTurnId,
+            sessionId,
+            status: "failed",
+            error: vibeCompactionError(outcome.failure),
+          },
         });
         return;
       }

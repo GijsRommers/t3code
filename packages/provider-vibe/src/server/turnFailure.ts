@@ -78,6 +78,20 @@ export function vibeTurnFailure(error: unknown): ReturnType<typeof makeProviderF
   });
 }
 
+/**
+ * The turn error of a failed `session/compact`. Vibe wraps the model's own error in the request
+ * error, and there calls a rejected key `model_unauthorized`.
+ */
+export function vibeCompactionError(cause: unknown): unknown {
+  const data = asRecord(asRecord(asRecord(cause)?.["cause"])?.["data"]);
+  const reason = data?.["reason"];
+  if (reason === undefined) return cause;
+  return {
+    code: reason === "model_unauthorized" ? "invalid_api_key" : reason,
+    details: data?.["details"],
+  };
+}
+
 export interface ProviderRetry {
   readonly failure: ReturnType<typeof makeProviderFailure>;
   readonly retry: OrchestrationV2ProviderRetry;
